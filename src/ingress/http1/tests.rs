@@ -50,6 +50,7 @@ fn connection(reservation: Arc<Reservation>) -> Arc<Connection> {
         dashboard: None,
         reservation,
         streams: Arc::new(Quota::new(4)),
+        pool: Default::default(),
         _permits: vec![],
         header_deadline: Duration::from_secs(1),
     })
@@ -202,5 +203,103 @@ async fn a_completed_response_does_not_close_idle_http1_on_lease_expiry() -> any
     drop(http);
     driver.await??;
     server.await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_keep_alive_requires_a_fresh_check_and_drains_on_withdrawal() -> anyhow::Result<()> {
+    use crate::ingress::{LocalConnection, LocalRequest};
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[derive(Clone, Default)]
+    struct Local {
+        calls: Arc<Mutex<Vec<LocalConnection>>>,
+        reject: Arc<AtomicBool>,
+    }
+    impl Backend for Local {
+        fn open(&self) -> Opening<'_> {
+            panic!("local proof required")
+        }
+        fn local(&self, request: LocalRequest, control: Option<Channel>) -> Option<Opening<'_>> {
+            Some(Box::pin(async move {
+                self.calls.lock().unwrap().push(request.connection);
+                let (edge, app) = duplex(1024);
+                if matches!(request.connection, LocalConnection::Check(_)) {
+                    if self.reject.load(Ordering::Relaxed) {
+                        assert!(control.is_some(), "missing retained check channel");
+                        return Err(io::Error::other("idle relay closed"));
+                    }
+                    assert!(control.is_none(), "first check must authenticate");
+                } else {
+                    assert!(control.is_none());
+                    tokio::spawn(async move {
+                        let mut app = BufReader::new(app);
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            if app.read_line(&mut line).await.unwrap_or_default() == 0 {
+                                break;
+                            }
+                            if line == "\r\n" && app.write_all(OK).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                Ok(Box::new(edge) as Channel)
+            }))
+        }
+    }
+    let (_listener, lifetime) = watch::channel(());
+    let owner = Uuid::new_v4();
+    let slot = Arc::new(Reservation::new(owner, lifetime));
+    let app = Local::default();
+    let publish = |run| slot.publish(owner, Publication { run, revision: run }, app.clone());
+    let first = publish(1)?;
+    let a = connection(slot.clone());
+    let b = connection(slot.clone());
+    let fetch = |conn: Arc<Connection>, method| async move {
+        let req = Request::builder()
+            .method(method)
+            .header("Host", "site.localhost")
+            .body(
+                http_body_util::Empty::<Bytes>::new()
+                    .map_err(|n| match n {})
+                    .boxed_unsync(),
+            )
+            .unwrap();
+        let reply = forward::handle(req, conn, None).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(reply.collect().await.unwrap().to_bytes(), "ok");
+    };
+    let capacity = a.streams.idle.available_permits();
+    fetch(a.clone(), "GET").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    fetch(a.clone(), "GET").await;
+    // Past the first idle deadline, but the second use bought a fresh window.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(a.streams.idle.available_permits(), capacity - 1);
+    fetch(a.clone(), "POST").await;
+    fetch(b.clone(), "GET").await;
+    app.reject.store(true, Ordering::Relaxed);
+    fetch(a.clone(), "GET").await;
+    assert_eq!(a.streams.used(), 0);
+    assert!(!first.receipt().empty());
+    first.withdraw().await?;
+    assert_eq!(a.streams.idle.available_permits(), capacity);
+    assert_eq!(b.streams.idle.available_permits(), capacity);
+    let next = publish(2)?;
+    fetch(a.clone(), "GET").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(a.streams.idle.available_permits(), capacity);
+    fetch(a, "GET").await;
+    next.withdraw().await?;
+    use LocalConnection::{Check, New, Once};
+    let calls = app.calls.lock().unwrap();
+    assert!(matches!(&calls[..],
+        [New(first), Check(same), Once, New(other), Check(stale), New(fresh), New(_), New(_)]
+            if first == same && same == stale && first != other && fresh != stale
+    ));
     Ok(())
 }

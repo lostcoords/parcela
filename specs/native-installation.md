@@ -25,7 +25,22 @@ scripts/check-native-browser-vm "$BOOTSTRAP" "$PYTHON" "$SUDO" "$OPENSSL"
 
 The candidate stages the same executable under `/opt/parcela`. On macOS it uses LaunchDaemons, two non-login service identities, a generated policy at `/Library/Application Support/Parcela/machine.yaml`, and private state under `/private/var/db/parcela`. Enrollment checks a login's directory identity and grants directory access to that identity. A reused numeric UID must never inherit another user's permissions.
 
-Only the unprivileged checks have run. Use `scripts/check-native-listener` and `scripts/check-native-trust-macos` on an unprivileged builder. Full provisioning requires a disposable Apple virtual machine and the two ordinary local accounts `parcelaalice` and `parcelabob`.
+The edge LaunchDaemon uses the Interactive process type. Every application
+request waits for the edge. Its TCP and Unix sockets do not carry XPC
+transactions, so Adaptive scheduling cannot track those requests. The
+issuer keeps launchd's default process type. A change to the edge job
+requires a fresh checked handover of both sockets, even on the same port.
+The installer handles that handover. Restarting only the executable
+would retain the old job definition.
+
+On macOS, the edge and user service also request the User Initiated
+quality of service for their Tokio I/O and blocking workers. These
+threads handle browser requests and verification. A failed scheduling
+request leaves the worker on its normal schedule. This does not change
+the issuer, CLI, run supervisor or project command configuration.
+
+The [local upgrade and latency measurements](native-budget-evidence.md#installed-rails-comparison-on-apple-silicon)
+cover one existing enrollment. Use `scripts/check-native-listener` and `scripts/check-native-trust-macos` on an unprivileged builder. Full provisioning requires a disposable Apple virtual machine and the two ordinary local accounts `parcelaalice` and `parcelabob`.
 
 On an Apple silicon Mac, prepare two distinct native core archives from trusted builds. Keep each archive's `.sha256` file beside it. Pass the older archive first and choose a new output directory.
 
@@ -140,8 +155,11 @@ The unshipped account catalog uses version 4. It pins the exact launch
 record before starting a supervisor. Activating an optional final hook
 prevents another start on that registration. A separate retirement
 decision commits before the account asks the edge to retire the names.
-IPC version 10 carries checkout tool directories and lets the CLI end one
-exact sharing grant. An older peer cannot accept these commands.
+IPC version 12 keeps a private verification channel for each reused
+local app connection. Each request still needs a new proof. The edge
+and user service must run the same protocol. Upgrade them together.
+Version 11 introduced per-request reuse checks. Version 10 added checkout
+tool directories and withdrawal of one exact sharing grant.
 Choose a project in **Projects** to see the URLs assigned to its checkouts.
 A published local URL offers **Open** and **Copy URL** on the host. On a paired
 device, a loopback URL is marked **Host only**. An inactive name from an
@@ -152,6 +170,33 @@ reviewed reservation. Older agents cannot control a newer installation.
 Earlier experimental catalogs are rejected.
 The installer does not migrate or discard them. Use a fresh disposable
 guest for this candidate.
+
+### Investigate a slow local request
+
+Under **Projects**, expand the checkout, then open the web service’s
+**Connection details**. Send a request to its local HTTPS URL and refresh
+the dashboard. If the app has yet to reply, check the number of requests
+waiting for their first byte and the longest current wait.
+
+| Stage | What Parcela measures |
+| --- | --- |
+| Queue and dispatch | From the edge handling the request headers through admission, private socket dispatch and scheduling the first verification worker. The edge rejects over-quota requests immediately. |
+| Connect and verify | Owner, lock and listener checks plus the TCP connection and accepted socket checks. Reused connections still need a fresh proof. |
+| Wait for app | From the user service completing verification to its first read from the app. This includes forwarding, request upload and any queue in the app server before framework timing begins. |
+| Time to first byte | All three stages combined. An informational response can supply the first byte. |
+
+**Slowest** shows all stages of one request. **P95** is calculated
+independently for each stage, so those numbers may come from different
+requests. The table covers up to 128 recent local responses per live
+binding. Requests that end without a byte have no completed sample.
+DNS, TLS setup, browser scheduling and download time are outside this
+measurement. Compare simultaneous direct and HTTPS probes under the same
+load. An application log alone cannot account for the full elapsed time.
+
+Only local HTTP app traffic contributes. Upgrades, the dashboard and
+shared traffic are excluded. The user service keeps durations and reuse
+counts in memory without paths, headers, payloads or visitor records.
+The measurements are available only to the authenticated owner dashboard.
 
 ### Private LAN test
 

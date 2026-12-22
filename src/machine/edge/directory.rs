@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     ingress::{
-        Access, Backend, Channel, Claim, Opening, Registry,
+        Access, Backend, Channel, Claim, LocalRequest, Opening, Registry,
         issuer::{Certificates, Client, Slot},
     },
     machine::{ipc, policy::Account},
@@ -19,14 +19,12 @@ pub(super) use sharing::{Invitation, Share};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    io::AsyncReadExt,
     task::JoinSet,
-    time::{Instant, MissedTickBehavior, interval, timeout},
+    time::{Instant, MissedTickBehavior, interval},
 };
 use uuid::Uuid;
 
@@ -236,35 +234,31 @@ impl Directory {
 }
 
 pub struct PrivateStream {
-    socket: PathBuf,
-    peer: ipc::Peer,
-    proof: Uuid,
-    open: Open,
+    data: ipc::Data,
     slot: Slot,
 }
 
 impl PrivateStream {
     pub fn new(account: &Account, peer: ipc::Peer, proof: Uuid, open: Open, slot: Slot) -> Self {
         Self {
-            socket: account.runtime().join("data.sock"),
-            peer,
-            proof,
-            open,
+            data: ipc::Data {
+                socket: account.runtime().join("data.sock"),
+                peer,
+                proof,
+                open,
+            },
             slot,
         }
     }
 
-    async fn dial(&self) -> Result<Channel> {
-        let mut socket = ipc::connect(&self.socket, self.peer.uid).await?;
-        ensure!(ipc::peer(&socket)? == self.peer, "agent_replaced");
-        ipc::send(&mut socket, &self.open).await?;
-        let mut proof = [0; 16];
-        socket.read_exact(&mut proof).await?;
-        ensure!(
-            proof == *self.proof.as_bytes() && self.available(),
-            "binding_changed"
-        );
-        Ok(Box::new(socket))
+    fn connect(&self, local: Option<LocalRequest>, control: Option<Channel>) -> Opening<'_> {
+        Box::pin(async move {
+            let socket = self.data.connect(local, control).await?;
+            if !self.available() {
+                return Err(io::Error::other("binding_changed"));
+            }
+            Ok(socket)
+        })
     }
 }
 
@@ -273,11 +267,9 @@ impl Backend for PrivateStream {
         self.slot.current().is_some()
     }
     fn open(&self) -> Opening<'_> {
-        Box::pin(async move {
-            timeout(Duration::from_secs(2), self.dial())
-                .await
-                .map_err(io::Error::other)?
-                .map_err(io::Error::other)
-        })
+        self.connect(None, None)
+    }
+    fn local(&self, request: LocalRequest, control: Option<Channel>) -> Option<Opening<'_>> {
+        Some(self.connect(Some(request), control))
     }
 }

@@ -1,0 +1,8 @@
+# Copy with app.rb into an empty checkout in a disposable guest.
+version: 1
+project: rails-latency
+services:
+  web:
+    command: ruby app.rb
+    http:
+      healthcheck: /up

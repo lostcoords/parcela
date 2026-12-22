@@ -1,6 +1,6 @@
 //! A stalled checkout or listener lookup must not block another run's
 //! renewal, the dashboard, or shutdown of the account runtime.
-use super::{Account, Agent, Catalog, Item, Observation, PULSE_INTERVAL, policy};
+use super::{Agent, Catalog, Item, Observation, PULSE_INTERVAL, policy};
 use crate::ingress::lifetime::Deadline;
 use anyhow::Result;
 use std::{
@@ -85,12 +85,11 @@ impl Scans {
 
     pub(super) async fn observations(
         &mut self,
-        account: &Account,
+        agent: &Arc<Agent>,
     ) -> Result<(Vec<Observation>, Vec<Item>)> {
-        let items = Catalog::open(account, false)?.all(true)?;
-        let account = account.clone();
-        self.collect(items, move |item| Agent::observe(&account, item))
-            .await
+        let items = Catalog::open(&agent.account, false)?.all(true)?;
+        let agent = agent.clone();
+        self.collect(items, move |item| agent.observe(item)).await
     }
 
     pub(super) async fn collect<T: Send + 'static>(

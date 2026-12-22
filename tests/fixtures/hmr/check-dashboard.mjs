@@ -58,7 +58,7 @@ const state = {
   preferences: { theme: 'auto', compact: false },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
-    edge_version: '2.3.0-native.1', protocol: 10, issuer: 'reachable', issuer_version: '2.3.0-native.1',
+    edge_version: '2.3.0-native.1', protocol: 12, issuer: 'reachable', issuer_version: '2.3.0-native.1',
     dashboard_certificate: { state: 'ready', expires_at: 1893456000 }, issuer_expires_at: 1903456000,
     revision: 41, backend: { first: 20000, last: 29999 }, usage: { runs: 4, names: 7, streams: 2, control_streams: 1 },
     max_runs: 10, max_names: 50, streams: 120, control_streams: 8 },
@@ -512,9 +512,16 @@ try {
   // replaced. Put the unavailable endpoint first to exercise the row link.
   const other = storefront.endpoints.pop();
   const [running] = storefront.services;
+  const local_timings = {
+    count: 128, reused: 113, last_reused: true, waiting: 3, oldest_us: 12040000,
+    queue_us: { last: 300, p95: 800, slowest: 4400 },
+    connect_us: { last: 1200, p95: 3100, slowest: 22500 },
+    wait_us: { last: 50000, p95: 420000, slowest: 16173100 },
+    ttfb_us: { last: 51500, p95: 423900, slowest: 16200000 }
+  };
   const degraded = {
     ...storefront, application_ready: false, reason: 'other exited with code 7',
-    endpoints: [{ ...other, route: 'not_published' }, { ...web, lan_candidate: true }],
+    endpoints: [{ ...other, route: 'not_published' }, { ...web, lan_candidate: true, local_timings }],
     services: [{ name: 'other', status: 'exited', exit_code: 7, restartable: true }, running]
   };
   state.capabilities.lan = true;
@@ -866,6 +873,12 @@ try {
   assert.equal(await readiness(other).innerText(), 'Readiness unconfirmed');
   await connection(web).click();
   const application = readiness(web);
+  const timings = connection(web).locator('..').locator('table.timings');
+  assert.match(await timings.locator('..').innerText(), /3 requests awaiting the first byte · Longest wait 12.04 s/);
+  assert.equal(await timings.locator('caption').innerText(), 'Local request timings');
+  assert.deepEqual(await timings.locator('tbody tr:last-child td').allInnerTexts(), ['51.5 ms', '423.9 ms', '16.20 s']);
+  assert.equal(await timings.locator('tbody td').first().innerText(), '300 µs');
+  assert.equal(await connection(other).locator('..').locator('table.timings').count(), 0);
   assert.equal(await application.innerText(), 'Ready');
   assert.equal(await env(web.hostname).getByText('Second device').count(), 0);
   for (const change of [

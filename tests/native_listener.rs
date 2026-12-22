@@ -267,6 +267,22 @@ fn replacing_a_listener_invalidates_an_already_accepted_stream() {
 }
 
 #[tokio::test]
+async fn an_already_bound_socket_can_become_a_conflicting_listener() {
+    let mut service = Server::new("worker");
+    let port = service.bind("127.0.0.1:0");
+    let other = tokio::net::TcpSocket::new_v6().unwrap();
+    other
+        .bind((std::net::Ipv6Addr::LOCALHOST, port).into())
+        .unwrap();
+    let proof = service.pin(port);
+    proof.revalidate().unwrap();
+    // No new socket allocation between the two checks. A generation
+    // counter alone cannot stand in for a fresh listener observation.
+    let _second = other.listen(1).unwrap();
+    assert!(proof.revalidate().is_err());
+}
+
+#[tokio::test]
 async fn distinct_sockets_sharing_one_address_are_ambiguous() {
     let service = Server::new("worker");
     let bind = |port| {

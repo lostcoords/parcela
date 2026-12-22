@@ -71,6 +71,36 @@ impl Agent {
             self.device_view(&mut health)?;
             health
         };
+        // Enrich only the owner's dashboard. Do not persist timings or
+        // include them in general status, CLI replies or shared grants.
+        let mut workspaces = workspaces;
+        if let Some(rows) = workspaces.as_array_mut() {
+            for row in rows {
+                let Some(run) = row["run"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                    continue;
+                };
+                let Some(generation) = row["generation"].as_u64() else {
+                    continue;
+                };
+                let Some(endpoints) = row["endpoints"].as_array_mut() else {
+                    continue;
+                };
+                for ep in endpoints {
+                    if ep["route"] == "published"
+                        && let Some(service) = ep["service"].as_str()
+                    {
+                        let timings = self
+                            .routes
+                            .read()
+                            .expect("routes")
+                            .timings(run, generation, service);
+                        if let Some(sample) = timings.and_then(|t| t.snapshot()) {
+                            ep["local_timings"] = sample;
+                        }
+                    }
+                }
+            }
+        }
         let account = &self.account;
         let preferences =
             catalog::optional::<Preferences>(&account.state().join("preferences.json"))?

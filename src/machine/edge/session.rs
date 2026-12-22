@@ -231,6 +231,7 @@ impl Agent {
                             self.peer,
                             self.data_proof,
                             Open {
+                                local: None,
                                 protocol: ipc::VERSION,
                                 session: self.session,
                                 handle,

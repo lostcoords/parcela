@@ -59,6 +59,7 @@ fn fixture(stop_on_open: bool) -> (watch::Sender<()>, Lease, Arc<Connection>, Du
         dashboard: None,
         reservation,
         streams: Arc::new(Quota::new(1)),
+        pool: Default::default(),
         _permits: vec![],
         header_deadline: Duration::from_secs(10),
     });

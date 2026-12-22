@@ -1,8 +1,10 @@
 //! Agent-side TCP admission. A port is a reservation, never a destination
 //! chosen by a client. Keep this proof with one publication only.
 
+mod batch;
 use super::Identity;
 use anyhow::{Context, Result, ensure};
+pub(crate) use batch::ScanBatch;
 use std::{net::SocketAddr, os::fd::AsFd, time::Duration};
 use tokio::{net::TcpStream, task::spawn_blocking, time::timeout};
 
@@ -169,6 +171,36 @@ pub struct VerifiedListener {
     proof: std::sync::Arc<Proof>,
 }
 
+/// Evidence for exactly one accepted stream. Kept only as long as its
+/// original relay. An idle connection cannot follow a listener replacement.
+pub(crate) struct Accepted {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    socket: Socket,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    holder: Holder,
+    #[cfg(target_os = "linux")]
+    client: SocketAddr,
+}
+
+impl Accepted {
+    // The caller must separately prove the current listener set.
+    pub(crate) fn verify_holder(&self, listener: &VerifiedListener) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        ensure!(
+            diag::connected(listener.address(), self.client)? == self.socket,
+            "accepted socket changed"
+        );
+        // Darwin matches the PCB generation on the original descriptor.
+        // Linux additionally compares the reverse tuple and kernel cookie.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ensure!(
+            self.holder.matches(&listener.proof.root, &self.socket)?,
+            "accepted socket owner changed"
+        );
+        Ok(())
+    }
+}
+
 impl PartialEq for VerifiedListener {
     fn eq(&self, other: &Self) -> bool {
         self.same_binding(other)
@@ -227,9 +259,30 @@ impl VerifiedListener {
         anyhow::bail!("native TCP listener verification is unavailable on this platform")
     }
 
+    /// Verify an already selected group of handles against live kernel
+    /// state. Preserve a separate outcome for every service.
+    pub(crate) fn revalidate_group(group: &[&Self]) -> Vec<bool> {
+        #[cfg(target_os = "macos")]
+        if group.len() > 1 {
+            return macos::tcp::revalidate(group);
+        }
+        group
+            .iter()
+            .map(|listener| listener.revalidate().is_ok())
+            .collect()
+    }
+
+    pub(crate) fn belongs_to(&self, root: &Identity) -> bool {
+        self.stamp.root == *root
+    }
+
     /// Check the actual connected socket before passing it to an HTTP client.
     /// This can block while the backend is accepting the connection.
     pub fn verify_connected(&self, stream: &impl AsFd) -> Result<()> {
+        self.accepted(stream).map(drop)
+    }
+
+    fn accepted(&self, stream: &impl AsFd) -> Result<Accepted> {
         let stream = std::net::TcpStream::from(stream.as_fd().try_clone_to_owned()?);
         let client = stream.local_addr()?;
         ensure!(
@@ -245,14 +298,32 @@ impl VerifiedListener {
     /// Never give the caller a socket until the backend has accepted it into
     /// the verified group. No connection retry or request bytes in this step.
     pub async fn connect(&self) -> Result<TcpStream> {
-        let before = self.clone();
-        let after = self.clone();
+        self.connect_verified(|| Ok(()), || Ok(()))
+            .await
+            .map(|(stream, _, ())| stream)
+    }
+
+    // Run caller ownership checks on the same two blocking jobs as the
+    // listener proofs. TCP connect itself stays asynchronous and cancellable.
+    pub(crate) async fn connect_verified<T: Send + 'static>(
+        &self,
+        before: impl FnOnce() -> Result<T> + Send + 'static,
+        after: impl FnOnce() -> Result<()> + Send + 'static,
+    ) -> Result<(TcpStream, Accepted, T)> {
+        let listener = self.clone();
         timeout(Duration::from_secs(2), async move {
-            spawn_blocking(move || before.revalidate()).await??;
-            let stream = TcpStream::connect(after.address()).await?;
+            let (listener, state) = spawn_blocking(move || -> Result<_> {
+                let state = before()?;
+                listener.revalidate()?;
+                Ok((listener, state))
+            })
+            .await??;
+            let stream = TcpStream::connect(listener.address()).await?;
+            stream.set_nodelay(true)?;
             spawn_blocking(move || {
-                after.verify_connected(&stream)?;
-                Ok(stream)
+                let accepted = listener.accepted(&stream)?;
+                after()?;
+                Ok((stream, accepted, state))
             })
             .await?
         })

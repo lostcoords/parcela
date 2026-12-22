@@ -4,6 +4,10 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -40,7 +44,7 @@ unsafe extern "C" {
     fn parcela_fd_socket(pid: i32, fd: i32, out: *mut Raw) -> i32;
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::process::verified) struct Socket {
     pub address: SocketAddr,
     pub cookie: u64,
@@ -109,9 +113,17 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub fn read(port: u16, connection: Option<(SocketAddr, SocketAddr)>) -> Result<Self> {
+        Self::from_table(port, connection, None)
+    }
+
+    fn from_table(
+        port: u16,
+        connection: Option<(SocketAddr, SocketAddr)>,
+        first: Option<Table>,
+    ) -> Result<Self> {
         let peer = connection.map_or(0, |(_, client)| client.port());
         let mut result = Self::default();
-        for entry in records::<8>(port, peer)? {
+        for entry in records::<8>(port, peer, first)? {
             let socket = Socket::new(entry)?;
             let raw = entry.socket;
             let local = socket.address;
@@ -157,7 +169,7 @@ pub(crate) struct ListeningSocket {
 }
 
 pub(crate) fn darwin_listeners(port: u16) -> Result<Vec<ListeningSocket>> {
-    records::<128>(port, 0)?
+    records::<128>(port, 0, None)?
         .into_iter()
         .map(|entry| {
             let raw = entry.socket;
@@ -175,8 +187,13 @@ pub(crate) fn darwin_listeners(port: u16) -> Result<Vec<ListeningSocket>> {
         .collect()
 }
 
-fn records<const CAPACITY: usize>(port: u16, peer: u16) -> Result<Vec<Entry>> {
-    const LIMIT: usize = 64 * 1024 * 1024;
+// All ports come from the same kernel table. Only the sysctl copy is
+// shared. Each caller independently parses its own port and checks its
+// own process group. No table survives in the batch after its readers exit.
+type Table = Arc<Result<Option<Vec<u8>>>>;
+static TABLE: LazyLock<crate::process::ScanBatch<Table>> = LazyLock::new(Default::default);
+
+fn read_table() -> Result<Option<Vec<u8>>> {
     let fetch = |ptr, size: &mut usize| {
         // SAFETY: a null pointer queries the size. For a read, the caller
         // supplies a buffer of exactly *size bytes. No kernel writes.
@@ -190,36 +207,95 @@ fn records<const CAPACITY: usize>(port: u16, peer: u16) -> Result<Vec<Entry>> {
             )
         }
     };
+    // Keep only a size hint. Every batch still obtains a fresh kernel
+    // snapshot. A successful read is authoritative about its byte count.
+    static CAPACITY: AtomicUsize = AtomicUsize::new(0);
+    let mut capacity = CAPACITY.load(Ordering::Relaxed);
+    for _ in 0..2 {
+        if capacity == 0 {
+            if fetch(std::ptr::null_mut(), &mut capacity) != 0 {
+                return Err(io::Error::last_os_error()).context("macOS TCP inspection unavailable");
+            }
+            capacity = padded(capacity)?;
+        }
+        let mut bytes = Vec::<u8>::with_capacity(capacity);
+        let mut size = capacity;
+        if fetch(bytes.spare_capacity_mut().as_mut_ptr().cast(), &mut size) == 0 {
+            ensure!(size <= capacity, "truncated macOS TCP table");
+            CAPACITY.store(padded(size)?, Ordering::Relaxed);
+            // SAFETY: on success sysctl copies exactly the returned byte
+            // count into the supplied capacity. Failed reads are discarded.
+            unsafe { bytes.set_len(size) };
+            return Ok(Some(bytes));
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOMEM) {
+            return Err(error).context("macOS TCP inspection failed");
+        }
+        // Growth is not a conflicting listener. Re-query the required
+        // size immediately, still within the same bounded retry policy.
+        capacity = 0;
+        CAPACITY.store(0, Ordering::Relaxed);
+    }
+    Ok(None)
+}
+
+fn padded(size: usize) -> Result<usize> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    ensure!(
+        (1..=LIMIT).contains(&size),
+        "macOS TCP table outside inspection limits"
+    );
+    Ok((size + 32 * 1024).min(LIMIT))
+}
+
+// A renewal pulse knows its complete set of listeners before reading.
+// Share only the first copy within that pulse. A transient record can
+// retry independently without withholding the other ports' results.
+pub(in crate::process::verified) fn revalidate(
+    group: &[&super::super::VerifiedListener],
+) -> Vec<bool> {
+    let table = TABLE.read(|| Arc::new(read_table()));
+    group
+        .iter()
+        .map(|listener| {
+            Snapshot::from_table(listener.address().port(), None, Some(table.clone()))
+                .and_then(|snapshot| listener.proof.check(&snapshot.listeners))
+                .is_ok()
+        })
+        .collect()
+}
+
+fn records<const CAPACITY: usize>(
+    port: u16,
+    peer: u16,
+    mut first: Option<Table>,
+) -> Result<Vec<Entry>> {
     // A burst of concurrent connects can change the table several times
     // during copies. Give writers a chance to finish, then insist on a
     // complete, stable snapshot within a bounded part of the dial budget.
     let deadline = Instant::now() + Duration::from_millis(125);
-    let mut bytes = Vec::<u8>::new();
     for attempt in 0..16 {
         if attempt != 0 {
             if Instant::now() >= deadline {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(attempt.min(4)));
-        }
-        let mut size = 0;
-        if fetch(std::ptr::null_mut(), &mut size) != 0 {
-            return Err(io::Error::last_os_error()).context("macOS TCP inspection unavailable");
-        }
-        ensure!(
-            (1..=LIMIT).contains(&size),
-            "macOS TCP table outside inspection limits"
-        );
-        size = (size + 32 * 1024).min(LIMIT);
-        bytes.resize(size, 0);
-        if fetch(bytes.as_mut_ptr().cast(), &mut size) != 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ENOMEM) {
-                continue;
+            // A single generation change is common when a browser opens
+            // a burst of connections. Try a fresh snapshot before sleeping.
+            if attempt > 1 {
+                std::thread::sleep(Duration::from_millis((attempt - 1).min(4)));
             }
-            return Err(error).context("macOS TCP inspection failed");
         }
-        ensure!(size <= bytes.len(), "truncated macOS TCP table");
+        let table = first
+            .take()
+            .unwrap_or_else(|| TABLE.read(|| Arc::new(read_table())));
+        let Some(bytes) = table
+            .as_ref()
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?
+        else {
+            continue;
+        };
         // Two listeners and one established socket per direction. Allow
         // extra entries to diagnose duplicate or ambiguous bindings.
         let mut out = [Entry::default(); CAPACITY];
@@ -227,7 +303,7 @@ fn records<const CAPACITY: usize>(port: u16, peer: u16) -> Result<Vec<Entry>> {
         let n = unsafe {
             parcela_tcp_records(
                 bytes.as_ptr(),
-                size,
+                bytes.len(),
                 port,
                 peer,
                 out.as_mut_ptr(),
@@ -249,6 +325,15 @@ fn records<const CAPACITY: usize>(port: u16, peer: u16) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allocation_hint_is_bounded_even_after_a_large_snapshot() {
+        const LIMIT: usize = 64 * 1024 * 1024;
+        assert!(padded(0).is_err());
+        assert!(padded(usize::MAX).is_err());
+        assert_eq!(padded(LIMIT - 1).unwrap(), LIMIT);
+        assert_eq!(padded(1024).unwrap(), 33 * 1024);
+    }
 
     #[test]
     fn reject_wildcard_dual_stack_and_foreign_socket_records() {

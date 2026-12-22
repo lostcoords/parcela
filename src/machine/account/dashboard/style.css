@@ -305,6 +305,15 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .service button, .local-url button { font-size: 12px; min-height: 30px; padding: 4px 8px }
 .service .terminal { border: none; padding-top: 0 }
 .service .terminal summary { color: var(--muted); font-size: 12px; font-weight: 500 }
+.local-timings { margin-top: 16px; min-width: 0; overflow-x: auto }
+.timings { width: 100%; max-width: 550px; font-size: 12px; font-variant-numeric: tabular-nums; border-collapse: collapse }
+.timings caption { text-align: left; font-weight: 600; margin-bottom: 6px }
+.timings th, .timings td { text-align: right; padding: 5px 0 5px 8px; white-space: nowrap }
+.timings th { color: var(--secondary); font-weight: 500 }
+.timings th:first-child { text-align: left; white-space: normal; padding-left: 0 }
+.timings tbody tr { border-top: 1px solid var(--line) }
+.timings tbody tr:last-child > * { color: var(--ink); font-weight: 600 }
+.local-timings p { font-size: 12px; margin: 7px 0 0; max-width: 550px }
 .address { display: grid; grid-template-columns: minmax(162px, auto) minmax(0, 1fr); gap: 6px 14px; align-items: center }
 .audience { font-weight: 550 }
 .address .local-url { justify-content: space-between }

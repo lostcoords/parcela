@@ -108,6 +108,11 @@ impl Link {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture_session(&self, peer: Peer) {
+        self.active.send_replace(Some(peer));
+    }
+
     pub fn watch(&self) -> watch::Receiver<Option<Peer>> {
         self.active.subscribe()
     }

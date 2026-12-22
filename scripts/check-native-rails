@@ -1,0 +1,60 @@
+#!/bin/sh
+# Disposable real Rails imports on loopback. No installed account required.
+set -eu
+usage() {
+    echo 'usage: scripts/check-native-rails [--cpu N] [assets|unpooled|pairs|browser]' >&2
+    echo '       scripts/check-native-rails installed|installed-pairs|installed-browser CHECKOUT' >&2
+    exit 2
+}
+unset PARCELA_TEST_CPU_WORKERS
+if [ "${1:-}" = --cpu ]; then
+    [ "$#" -ge 2 ] || usage
+    export PARCELA_TEST_CPU_WORKERS="$2"
+    shift 2
+fi
+mode=${1:-assets}
+case "$mode" in
+    installed|installed-pairs|installed-browser)
+        [ "$#" -eq 2 ] && [ -z "${PARCELA_TEST_CPU_WORKERS+x}" ] || usage
+        guest=$(cd "$2" && pwd -P)
+        ;;
+    *) [ "$#" -le 1 ] || usage ;;
+esac
+cd "$(dirname "$0")/.."
+export PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
+TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+export TMPDIR
+unset PARCELA_TEST_NO_POOL
+node scripts/native/benchmark.mjs
+case "$mode" in
+    installed|installed-pairs|installed-browser)
+        # Only measure an already-running, unmodified copy of this fixture.
+        # The caller owns installation and startup on the test machine.
+        for source in app.rb parcela.yaml; do
+            cmp "tests/fixtures/rails-latency/$source" "$guest/$source"
+        done
+        if [ "$mode" != installed-browser ]; then
+            exec node scripts/native/rails-latency.mjs installed "$guest" "$mode"
+        fi
+        bench="$PWD/scripts/native/rails-browser.mjs"
+        profile=$(mktemp -d)
+        trap 'rm -rf -- "$profile"' EXIT
+        (cd "$profile" && node "$bench" installed "$guest")
+        exit 0
+        ;;
+    assets) name=rails_assets ;;
+    pairs) name=rails_pairs ;;
+    unpooled) name=rails_assets; export PARCELA_TEST_NO_POOL=1 ;;
+    browser)
+        name=rails_browser
+        case "$(uname -s)" in
+            Darwin) cache="$HOME/Library/Caches/ms-playwright" ;;
+            *) cache="${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright" ;;
+        esac
+        export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$cache}"
+        ;;
+    *) usage ;;
+esac
+ruby -e 'require "action_controller/railtie"; require "propshaft"; require "importmap-rails"; require "turbo-rails"; require "puma"; warn "Rails #{Rails.version}, Puma #{Puma::Const::PUMA_VERSION}"'
+cargo test --locked --release --lib -- --ignored --exact --nocapture --test-threads=1 \
+    "machine::account::routes::latency::$name"

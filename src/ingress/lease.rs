@@ -34,6 +34,7 @@ pub(super) struct Reservation {
 /// or certificate later returns. The next publication gets a new signal.
 struct Evidence {
     backend: Arc<dyn Backend>,
+    idle: Arc<tokio::sync::Semaphore>,
     lost: watch::Sender<bool>,
 }
 
@@ -170,6 +171,7 @@ impl Reservation {
         let grants = (access == Access::Paired).then(Grants::default);
         let evidence = Arc::new(Evidence {
             backend,
+            idle: Arc::new(tokio::sync::Semaphore::new(8)),
             lost: watch::channel(false).0,
         });
         let witness = Witness {
@@ -239,6 +241,29 @@ impl Lease {
 }
 
 impl Route {
+    pub fn local(
+        &self,
+        request: super::LocalRequest,
+        control: Option<super::Channel>,
+    ) -> Option<super::Opening<'_>> {
+        if self.dashboard || self.grants.is_some() {
+            return None;
+        }
+        self.witness.evidence.backend.local(request, control)
+    }
+
+    pub fn same_publication(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.witness.evidence, &other.witness.evidence)
+    }
+
+    pub fn park(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.witness.evidence.idle.clone().try_acquire_owned().ok()
+    }
+
+    pub fn driver(&self) -> Option<Work> {
+        self.witness.life.enter()
+    }
+
     pub fn open(&self) -> super::Opening<'_> {
         self.witness.evidence.backend.open()
     }
@@ -292,29 +317,34 @@ impl Route {
 
 impl Operation {
     pub fn active(&self) -> bool {
-        self.route.active()
-            && self
-                .browser
-                .as_ref()
-                .is_none_or(|grant| grant.lifetime.live())
+        self.route.admitted(self.browser.as_ref())
     }
 
     pub async fn revoked(&self) {
+        self.route.guard(self.browser.as_ref()).await;
+    }
+}
+
+impl Route {
+    fn admitted(&self, browser: Option<&Admission>) -> bool {
+        self.active() && browser.is_none_or(|grant| grant.lifetime.live())
+    }
+
+    /// Pooled local drivers outlive individual operations but must still
+    /// check the publication on every wake, even before timers run on resume.
+    pub async fn guard(&self, browser: Option<&Admission>) {
         let signal = async {
-            match &self.browser {
+            match browser {
                 Some(g) => tokio::select! {
-                    _ = self.route.clone().revoked() => {},
+                    _ = self.clone().revoked() => {},
                     _ = g.lifetime.clone().revoked() => {},
                 },
-                None => self.route.clone().revoked().await,
+                None => self.clone().revoked().await,
             }
         };
         tokio::pin!(signal);
-        // A socket can wake before Tokio's timers after suspend. All data
-        // pumps poll this branch first. Check the boot clock and the current
-        // grant on every wake, even when the watch channels stayed quiet.
         std::future::poll_fn(|cx| {
-            if self.active() {
+            if self.admitted(browser) {
                 signal.as_mut().poll(cx)
             } else {
                 std::task::Poll::Ready(())

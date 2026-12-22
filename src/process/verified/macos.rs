@@ -19,7 +19,11 @@ pub(super) fn listeners(port: u16) -> Result<Vec<Socket>> {
 }
 
 impl Proof {
-    pub(super) fn verify_connected(&self, stream: &TcpStream, client: SocketAddr) -> Result<()> {
+    pub(super) fn verify_connected(
+        &self,
+        stream: &TcpStream,
+        client: SocketAddr,
+    ) -> Result<super::Accepted> {
         let (listener, preferred) = &self.bindings[0];
         let server = listener.address;
         let read = || Snapshot::read(server.port(), Some((server, client)));
@@ -72,7 +76,10 @@ impl Proof {
                 self.check(&after.listeners)?;
                 verify_client()?;
                 if holder.matches(&self.root, accepted)? {
-                    return Ok(());
+                    return Ok(super::Accepted {
+                        socket: accepted.clone(),
+                        holder,
+                    });
                 }
             }
             ensure!(

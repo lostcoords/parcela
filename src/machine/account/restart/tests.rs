@@ -58,12 +58,6 @@ impl Fixture {
         let account = &mut machine.accounts[0];
         account.fixture_state = Some(state.join("catalog"));
         private::directory(&account.state())?;
-        let mut catalog = Catalog::open(account, true)?;
-        let checkout = catalog.register(&source, None)?.checkout;
-        let root = catalog::runtime(account, checkout.id);
-        private::write_json(&inputs::path(&root), approved)?;
-        let inputs = Inputs::resolve(&root, &checkout.source, None)?;
-        let run = Uuid::new_v4();
         machine.edge_uid = state.metadata()?.uid();
         machine.local.port = 34567;
         // Separate stores have no common reservation table. Give concurrent
@@ -72,8 +66,25 @@ impl Fixture {
             first: first_port,
             last: first_port + 249,
         };
-        let (_, manifest) = checkout.confirmed(None)?;
         let store = Store::fixture(state, &machine)?;
+        Self::launch(&source, approved, machine, &store, plan)
+    }
+
+    fn launch(
+        source: &Path,
+        approved: &Value,
+        machine: policy::Machine,
+        store: &Store,
+        plan: &str,
+    ) -> Result<Self> {
+        let account = &machine.accounts[0];
+        let mut catalog = Catalog::open(account, true)?;
+        let checkout = catalog.register(source, None)?.checkout;
+        let root = catalog::runtime(account, checkout.id);
+        private::write_json(&inputs::path(&root), approved)?;
+        let inputs = Inputs::resolve(&root, &checkout.source, None)?;
+        let run = Uuid::new_v4();
+        let (_, manifest) = checkout.confirmed(None)?;
         let launch = Launch {
             allocation: store.prepare(
                 &machine,
@@ -389,7 +400,7 @@ async fn readiness_needs_the_current_owner_and_a_fresh_publication() -> Result<(
     let item = Catalog::open(&account, false)?.get(id)?;
     let other_owner = f.report.children["web"].identity.clone().unwrap();
     let refresh = |previous_owner: bool| -> Result<Uuid> {
-        let mut observation = Agent::observe(&account, &item)?.context("missing observation")?;
+        let mut observation = agent.observe(&item)?.context("missing observation")?;
         if previous_owner {
             observation.report.owner = other_owner.clone();
         }
@@ -490,7 +501,7 @@ fn two_servers(state: &Path, port: u16) -> Result<(Fixture, Agent)> {
 impl Fixture {
     fn refresh(&self, agent: &Agent) -> Result<BTreeMap<Uuid, Uuid>> {
         let item = Catalog::open(&agent.account, false)?.get(self.launch.checkout.id)?;
-        let observation = Agent::observe(&agent.account, &item)?.context("lost the entire run")?;
+        let observation = agent.observe(&item)?.context("lost the entire run")?;
         let (mut runs, _) = agent.routes.write().unwrap().refresh(vec![observation]);
         Ok(runs.pop().context("no live service")?.bindings)
     }
@@ -601,4 +612,143 @@ fn rebind_withdraws_only_the_changed_route_until_an_explicit_restart() -> Result
         f.graph.tick(|_| Ok(()))?;
         Ok(f.graph.finished().is_some())
     })
+}
+
+/// Exercise the account's real catalog and publication scan separately
+/// from the TLS load generator. Both projects use the same service names.
+#[tokio::test]
+#[ignore = "opt-in multi-project renewal benchmark, requires jj and eight test ports"]
+async fn workspace_renewals() -> Result<()> {
+    use crate::machine::account::{PULSE_INTERVAL, scans::Scans};
+    use std::{collections::HashSet, process::Command};
+
+    let home = tempfile::tempdir()?;
+    let state = home.path().canonicalize()?;
+    let mut machine = policy::tests::fixture();
+    machine.edge_uid = state.metadata()?.uid();
+    machine.accounts[0].fixture_state = Some(state.join("catalog"));
+    private::directory(&machine.accounts[0].state())?;
+    machine.backend = policy::Backend {
+        first: 31000,
+        last: 31249,
+    };
+    let store = Store::fixture(&state, &machine)?;
+    let agent = std::sync::Arc::new(Agent::new(machine.accounts[0].clone(), machine.clone()));
+    let approved = json!({"RESTART_TEST_BINARY": std::env::current_exe()?});
+    let mut sources = Vec::new();
+    for project in ["shop", "mail"] {
+        let plan = format!(
+            r#"version: 1
+project: {project}
+services:
+  web:
+    command: 'exec "$RESTART_TEST_BINARY" --exact machine::account::restart::tests::recheck_after_withdrawal'
+    http: {{healthcheck: /}}
+  api:
+    command: 'exec "$RESTART_TEST_BINARY" --exact machine::account::restart::tests::recheck_after_withdrawal'
+    http: {{subdomain: api, healthcheck: /}}
+"#
+        );
+        let main = state.join(project).join("main");
+        fs::create_dir_all(&main)?;
+        let jj = |args: &[&str]| -> Result<()> {
+            let result =
+                Command::new(std::env::var_os("PARCELA_TEST_JJ").unwrap_or_else(|| "jj".into()))
+                    .current_dir(&main)
+                    .env_clear()
+                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                    .env("HOME", &state)
+                    .env("JJ_CONFIG", "")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .args(args)
+                    .output()?;
+            ensure!(
+                result.status.success(),
+                "fixture setup failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Ok(())
+        };
+        jj(&["git", "init", "--colocate"])?;
+        fs::write(main.join("parcela.yaml"), &plan)?;
+        jj(&["describe", "-m", "test: prepare service fixture"])?;
+        jj(&["workspace", "add", "-r", "@", "../review"])?;
+        sources.push((main, plan.clone()));
+        sources.push((state.join(project).join("review"), plan));
+    }
+
+    let mut fixtures = Vec::new();
+    let result = async {
+        for (source, plan) in sources {
+            fixtures.push(Fixture::launch(
+                &source,
+                &approved,
+                machine.clone(),
+                &store,
+                &plan,
+            )?);
+        }
+        let mut scans = Scans::default();
+        let mut latency = Vec::new();
+        let mut expected = None;
+        let mut pulses = tokio::time::interval(PULSE_INTERVAL);
+        pulses.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        for _ in 0..25 {
+            pulses.tick().await;
+            for fixture in &mut fixtures {
+                fixture.graph.tick(|_| Ok(()))?;
+                fixture.report.save(&fixture.root, Some(&fixture.graph))?;
+            }
+            let start = Instant::now();
+            let (observations, unresolved) = scans.observations(&agent).await?;
+            let (runs, _) = agent.routes.write().unwrap().refresh(observations);
+            let elapsed = start.elapsed();
+            ensure!(
+                unresolved.is_empty() && runs.len() == 4,
+                "renewal lost a checkout after {elapsed:?} ({} runs, {} unresolved)",
+                runs.len(),
+                unresolved.len()
+            );
+            let live: HashSet<_> = runs
+                .iter()
+                .flat_map(|run| run.bindings.values().copied())
+                .collect();
+            ensure!(
+                live.len() == 8 && *expected.get_or_insert_with(|| live.clone()) == live,
+                "lost or replaced a service"
+            );
+            let mut routes = agent.routes.write().unwrap();
+            routes.applied(
+                ipc::stamp()?,
+                None,
+                live.iter().map(|id| (*id, "published".into())).collect(),
+                vec![],
+            );
+            for run in &runs {
+                for name in ["api", "web"] {
+                    let id = routes.handle(run.run, name)?;
+                    ensure!(run.bindings.values().any(|v| *v == id), "wrong checkout");
+                }
+            }
+            latency.push(elapsed);
+        }
+        latency.sort_unstable();
+        eprintln!(
+            "25 renewal scans, 4 jj workspaces, 8 HTTP services. p50 {:?}, p95 {:?}, max {:?}",
+            latency[12], latency[23], latency[24]
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    agent.routes.write().unwrap().refresh(Vec::new());
+    for f in &mut fixtures {
+        f.graph.stop();
+    }
+    until(|| {
+        for f in &mut fixtures {
+            f.graph.tick(|_| Ok(()))?;
+        }
+        Ok(fixtures.iter().all(|f| f.graph.finished().is_some()))
+    })?;
+    result
 }

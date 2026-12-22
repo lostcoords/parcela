@@ -152,7 +152,8 @@ impl Agent {
         Ok((policy, proof))
     }
 
-    fn observe(account: &Account, item: &Item) -> Result<Option<Observation>> {
+    fn observe(&self, item: &Item) -> Result<Option<Observation>> {
+        let account = &self.account;
         let root = catalog::runtime(account, item.checkout.id);
         let run = item.lease.context("missing lease")?;
         let Some(report) = Report::load(&root, run)? else {
@@ -181,7 +182,18 @@ impl Agent {
                         .is_some_and(|c| c.listener.is_some())
             });
         }
-        let services = native::listeners(&report.children, &endpoints, &launch.allocation.ports)?;
+        let generation = u64::try_from(launch.allocation.generation)?;
+        let previous = self
+            .routes
+            .read()
+            .expect("routes")
+            .candidates(&root, &report, generation);
+        let services = native::renew_listeners(
+            &report.children,
+            &endpoints,
+            &launch.allocation.ports,
+            previous,
+        )?;
         // Preserve the name-to-listener association in this account. The
         // edge needs only the binding it issued, never the service label.
         let services = services
@@ -201,7 +213,7 @@ impl Agent {
         Ok(Some(Observation {
             root,
             report,
-            generation: u64::try_from(launch.allocation.generation)?,
+            generation,
             services,
         }))
     }
@@ -289,7 +301,7 @@ impl Agent {
     ) -> Result<()> {
         let mut retried = false;
         let (reply, withdrawals, unresolved, order) = loop {
-            let (observations, unresolved) = scans.observations(&self.account).await?;
+            let (observations, unresolved) = scans.observations(self).await?;
             // Apply a Pulse and its share snapshot in order with explicit
             // share changes. Never let an old reply resurrect a grant.
             let order = self.publications.lock().await;

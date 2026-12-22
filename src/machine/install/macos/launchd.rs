@@ -53,7 +53,10 @@ pub fn documents(machine: &Machine) -> Documents {
 "#
         ));
     }
-    sockets.push_str("</array></dict>\n<key>KeepAlive</key><true/>");
+    // Browser requests wait on this job for every byte, including reused
+    // connections. TCP and Unix sockets don't trigger adaptive XPC boosts.
+    // Keep launchd's standard resource policy for the separate issuer.
+    sockets.push_str("</array></dict>\n<key>KeepAlive</key><true/>\n<key>ProcessType</key><string>Interactive</string>");
     Documents::from([
         (plist(EDGE_JOB), service(EDGE_JOB, EDGE, "__edge", &sockets)),
         (
@@ -308,9 +311,12 @@ mod tests {
                     if edge { "__edge" } else { "__issuer" }
                 );
                 if !edge {
+                    assert!(plist.get("ProcessType").is_none());
                     assert!(plist.get("Sockets").is_none());
                     continue;
                 }
+                assert_eq!(plist["ProcessType"], "Interactive");
+                assert_eq!(plist["HardResourceLimits"]["Core"], 0);
                 assert_eq!(plist["Sockets"].as_object().unwrap().len(), 1);
                 let sockets = plist["Sockets"]["HTTPS"].as_array().unwrap();
                 assert_eq!(sockets.len(), 2);

@@ -48,6 +48,52 @@ Each native command starts in a new unprivileged session with a private Unix soc
 
 **Limits.** macOS lacks the Linux subreaper and `no_new_privs` checks. Use foreground commands. A grandchild that creates a separate session and loses its parent can escape session cleanup. Such daemonization is unsupported. On either OS a server that waits for request bytes before accepting, or that does not accept within 500 ms, can be refused. Container port forwarders outside the supervised group require separate evidence. Native commands can bind other sockets or transfer descriptors. These checks cannot confine host code.
 
+## Local keep-alive
+
+A bodyless local GET or HEAD can reuse an exclusive HTTP/1.1 app socket
+on the same downstream TLS connection and publication. A cache miss opens
+a new verified connection immediately. The pool holds up to four idle
+sockets per client, eight per service and 32 per account for up to three
+seconds. Active requests still count against the normal stream limit.
+Two sibling worktrees have different publications and idle budgets even
+when both declare the same web service.
+
+Protocol 12 gives each pooled HTTP relay an exclusive private verification
+channel on its first reuse. Both sides authenticate the Unix peer against
+the current session. The opening frame fixes the publication, run,
+generation and relay. Each subsequent request sends only its start time
+as eight big-endian bytes of monotonic nanoseconds. One request may be
+outstanding at a time. The edge requires the current session proof for
+each request. A failure closes the channel and discards the upstream.
+Neither application bytes nor dashboard messages share this channel.
+
+Before sending a proof the user service checks the current run, generation,
+supervisor, owner lock, listener set and original accepted descriptor. Linux
+also checks the reverse socket cookie. Darwin checks the descriptor’s PCB
+generation. Concurrent checks for the same binding can share a listener
+scan only if they join before the scan starts. Each stream still needs
+its own holder check. No completed scan authorizes a later request.
+On macOS overlapping probes of different ports in a process can share
+the next kernel TCP table copy. Each probe parses its own records,
+checks the kernel generation and inspects its own descriptors.
+
+A renewal can use the previous handle for an unchanged checkout, owner,
+lock and generation. It must match the live child, declared port and
+readiness stamp. The user service revalidates the current kernel records,
+descriptor holders and command before renewing. It reconstructs missing
+or changed bindings individually. For a group already selected by the
+run supervisor or user service, macOS takes one fresh table copy and checks
+each port separately. A socket bound before a scan can begin listening
+after it without a new allocation. A cached generation number would miss
+that change. The native listener suite exercises this transition.
+
+Only a completed, reusable response can return a socket to the pool.
+A failed idle check discards the socket. A fresh connection must pass
+full verification before sending anything. No submitted request is
+replayed. Withdrawal cancels the drivers, including idle ones, and a
+replacement binding cannot acquire the old pool. Dashboard, sharing,
+preview and upgrade traffic use separate single-use channels.
+
 ## Reproduce
 
 ```sh

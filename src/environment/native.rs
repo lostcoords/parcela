@@ -473,11 +473,51 @@ pub fn listeners(
     endpoints: &[Endpoint],
     ports: &BTreeMap<String, u16>,
 ) -> Result<BTreeMap<String, VerifiedListener>> {
+    renew_listeners(children, endpoints, ports, BTreeMap::new())
+}
+
+// Existing handles save descriptor discovery, never a kernel check. A
+// changed stamp, missing holder or changed command takes the same full
+// verification path as first publication, independently of its siblings.
+pub(crate) fn renew_listeners(
+    children: &BTreeMap<String, Child>,
+    endpoints: &[Endpoint],
+    ports: &BTreeMap<String, u16>,
+    previous: BTreeMap<String, VerifiedListener>,
+) -> Result<BTreeMap<String, VerifiedListener>> {
     validate_bindings(endpoints, ports)?;
     verify_named(children, ports)?;
     let mut result = BTreeMap::new();
+    if !previous.is_empty() {
+        let current: Vec<_> = endpoints
+            .iter()
+            .filter_map(|endpoint| {
+                let child = children.get(&endpoint.service)?;
+                let proof = previous.get(&endpoint.service)?;
+                (child.exit.is_none()
+                    && !child.stopped
+                    && proof.address().port() == endpoint.backend_port
+                    && proof.belongs_to(child.identity.as_ref()?)
+                    && child.listener.as_ref()? == proof.stamp())
+                .then_some((endpoint, child, proof))
+            })
+            .collect();
+        let group = current
+            .iter()
+            .map(|(_, _, proof)| *proof)
+            .collect::<Vec<_>>();
+        let checks = VerifiedListener::revalidate_group(&group);
+        for ((endpoint, child, proof), valid) in current.into_iter().zip(checks) {
+            if valid && command::verify(child).is_ok() {
+                result.insert(endpoint.service.clone(), proof.clone());
+            }
+        }
+    }
     let mut failed = None;
     for endpoint in endpoints {
+        if result.contains_key(&endpoint.service) {
+            continue;
+        }
         match ready_listener(children.get(&endpoint.service), endpoint) {
             Ok(Some(proof)) => {
                 result.insert(endpoint.service.clone(), proof);

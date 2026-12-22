@@ -1,13 +1,17 @@
 //! Private authenticated Unix channels. A successful connect is never proof
 //! of identity. Check the OS principal before writing the first frame.
-use super::policy::{Account, Machine};
 use super::startup::Startup;
+use super::{
+    edge::protocol::Open,
+    policy::{Account, Machine},
+};
+use crate::ingress::{Channel, LocalConnection, LocalRequest};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs, io,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::{
@@ -16,10 +20,10 @@ use tokio::{
     time::timeout,
 };
 
-// v10 lets the CLI end a specific grant. Reject older peers at the
-// handshake so the owner never sends a request the agent cannot scope.
-pub const VERSION: u32 = 10;
-pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.2");
+// v12 binds a dedicated, reusable proof channel to one local relay.
+// A later request carries only a timestamp, never a new target.
+pub const VERSION: u32 = 12;
+pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.7");
 const LIMIT: usize = 256 * 1024;
 
 pub fn uid() -> u32 {
@@ -167,13 +171,76 @@ pub async fn connect(path: &Path, expected: u32) -> Result<UnixStream> {
     Ok(stream)
 }
 
+/// One immutable publication. A check channel belongs exclusively to its
+/// HTTP relay. Neither timestamps nor proofs enter the HTTP byte stream.
+pub(super) struct Data {
+    pub socket: PathBuf,
+    pub peer: Peer,
+    pub proof: uuid::Uuid,
+    pub open: Open,
+}
+
+impl Data {
+    pub async fn connect(
+        &self,
+        local: Option<LocalRequest>,
+        control: Option<Channel>,
+    ) -> io::Result<Channel> {
+        timeout(Duration::from_secs(2), self.exchange(local, control))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)
+    }
+
+    async fn exchange(
+        &self,
+        local: Option<LocalRequest>,
+        control: Option<Channel>,
+    ) -> Result<Channel> {
+        let mut stream: Channel = if let Some(mut stream) = control {
+            let Some(LocalRequest {
+                started,
+                connection: LocalConnection::Check(_),
+            }) = local
+            else {
+                anyhow::bail!("unexpected_check_channel");
+            };
+            stream.write_u64(started.as_nanos().try_into()?).await?;
+            stream
+        } else {
+            let mut stream = timeout(Duration::from_secs(1), UnixStream::connect(&self.socket))
+                .await
+                .context("connect_timeout")??;
+            ensure!(peer(&stream)? == self.peer, "agent_replaced");
+            send(&mut stream, &Open { local, ..self.open }).await?;
+            Box::new(stream)
+        };
+        let mut reply = [0; 16];
+        stream.read_exact(&mut reply).await?;
+        ensure!(reply == *self.proof.as_bytes(), "binding_changed");
+        Ok(stream)
+    }
+}
+
+// Queue header and payload in a single write. A separate length write
+// can wake the receiver before any JSON is available.
+fn frame(value: &impl Serialize) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::with_capacity(512);
+    bytes.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut bytes, value)?;
+    let length = bytes.len() - 4;
+    if length > LIMIT {
+        return Ok(None);
+    }
+    bytes[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    Ok(Some(bytes))
+}
+
 pub async fn send(
     stream: &mut (impl tokio::io::AsyncWrite + Unpin),
     value: &impl Serialize,
 ) -> Result<()> {
-    let encoded = serde_json::to_vec(value)?;
-    ensure!(encoded.len() <= LIMIT, "oversized_frame");
-    stream.write_u32(encoded.len() as u32).await?;
+    let encoded = frame(value)?.context("oversized_frame")?;
     stream.write_all(&encoded).await?;
     Ok(())
 }
@@ -183,15 +250,13 @@ pub(super) async fn respond(
     stream: &mut UnixStream,
     answer: Result<serde_json::Value, String>,
 ) -> Result<()> {
-    let encoded = serde_json::to_vec(&answer)?;
-    if encoded.len() > LIMIT {
-        let smaller: Result<(), &str> =
-            Err("response_too_large: select a workspace or a single service");
-        return send(stream, &smaller).await;
+    if let Some(bytes) = frame(&answer)? {
+        stream.write_all(&bytes).await?;
+        return Ok(());
     }
-    stream.write_u32(encoded.len() as u32).await?;
-    stream.write_all(&encoded).await?;
-    Ok(())
+    let smaller: Result<(), &str> =
+        Err("response_too_large: select a workspace or a single service");
+    send(stream, &smaller).await
 }
 
 pub async fn read<T: DeserializeOwned>(
@@ -237,6 +302,70 @@ mod tests {
         drop(cli);
         drop(listener);
         let _recovered = bind(&path, 0o600).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeated_checks_keep_their_relay_and_require_a_fresh_reply() -> Result<()> {
+        use crate::machine::edge::protocol::Session;
+        use uuid::Uuid;
+
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("d");
+        let listener = UnixListener::bind(&path)?;
+        let (client, accepted) = tokio::try_join!(UnixStream::connect(&path), listener.accept())?;
+        let proof = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let data = Data {
+            socket: path,
+            peer: peer(&client)?,
+            proof,
+            open: Open {
+                local: None,
+                run: Uuid::new_v4(),
+                generation: 9,
+                protocol: VERSION,
+                session: Session {
+                    epoch: Uuid::new_v4(),
+                    id: Uuid::new_v4(),
+                },
+                handle: Uuid::new_v4(),
+            },
+        };
+        drop((client, accepted));
+        let check = |n| {
+            Some(LocalRequest {
+                started: Duration::from_nanos(n),
+                connection: LocalConnection::Check(id),
+            })
+        };
+        let serve = async {
+            let (mut stream, _) = listener.accept().await?;
+            drop(listener);
+            let open = read::<Open>(&mut stream).await?;
+            assert_eq!(open.handle, data.open.handle);
+            assert!(
+                matches!(open.local.unwrap().connection, LocalConnection::Check(first) if first == id)
+            );
+            stream.write_all(proof.as_bytes()).await?;
+            assert_eq!(stream.read_u64().await?, 102);
+            stream.write_all(proof.as_bytes()).await?;
+            assert_eq!(stream.read_u64().await?, 103);
+            stream.write_all(Uuid::nil().as_bytes()).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let exercise = async {
+            let control = data.connect(check(101), None).await?;
+            let control = data.connect(check(102), Some(control)).await?;
+            assert!(data.connect(check(103), Some(control)).await.is_err());
+            let (stream, _other) = UnixStream::pair()?;
+            assert!(data.connect(None, Some(Box::new(stream))).await.is_err());
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::try_join!(serve, exercise)
+        })
+        .await??;
         Ok(())
     }
 

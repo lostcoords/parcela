@@ -17,6 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+pub(crate) use verified::{Accepted, ScanBatch};
 pub use verified::{ListenerStamp, VerifiedListener};
 #[cfg(target_os = "macos")]
 pub(crate) use verified::{ListeningSocket, darwin_listeners};
@@ -521,13 +522,18 @@ impl LinuxProcess {
 }
 #[cfg(target_os = "macos")]
 pub(crate) fn boot_id() -> Result<String> {
-    let name = std::ffi::CString::new("kern.bootsessionuuid")?;
+    // A running process cannot outlive its boot. Never cache failures or
+    // the mutable PID, birth and audit-token evidence paired with this ID.
+    static BOOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(boot) = BOOT.get() {
+        return Ok(boot.clone());
+    }
     let mut bytes = [0u8; 128];
     let mut size = bytes.len();
     // SAFETY: the name and fixed output buffer remain owned through sysctlbyname.
     let result = unsafe {
         libc::sysctlbyname(
-            name.as_ptr(),
+            c"kern.bootsessionuuid".as_ptr(),
             bytes.as_mut_ptr().cast(),
             &mut size,
             std::ptr::null_mut(),
@@ -538,9 +544,9 @@ pub(crate) fn boot_id() -> Result<String> {
         result == 0 && size <= bytes.len(),
         "cannot identify host boot"
     );
-    Ok(std::str::from_utf8(&bytes[..size])?
-        .trim_end_matches('\0')
-        .to_owned())
+    let boot = std::str::from_utf8(&bytes[..size])?.trim_end_matches('\0');
+    ensure!(!uuid::Uuid::parse_str(boot)?.is_nil(), "invalid boot ID");
+    Ok(BOOT.get_or_init(|| boot.to_owned()).clone())
 }
 #[cfg(target_os = "macos")]
 fn birth(pid: u32) -> Result<Option<u64>> {

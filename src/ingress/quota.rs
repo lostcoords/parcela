@@ -6,23 +6,31 @@ struct Count {
     limit: usize,
     used: usize,
 }
-pub(super) struct Quota(Mutex<Count>);
+// Idle local sockets have their own small account budget. They cannot
+// consume permits reserved for active requests or dashboard controls.
+pub(super) struct Quota {
+    active: Mutex<Count>,
+    pub idle: Arc<tokio::sync::Semaphore>,
+}
 pub(super) struct Permit(Arc<Quota>);
 impl Quota {
     pub fn new(limit: usize) -> Self {
-        Self(Mutex::new(Count { limit, used: 0 }))
+        Self {
+            active: Mutex::new(Count { limit, used: 0 }),
+            idle: Arc::new(tokio::sync::Semaphore::new(super::IDLE_UPSTREAMS)),
+        }
     }
     pub fn limit(&self) -> usize {
-        self.0.lock().expect("quota").limit
+        self.active.lock().expect("quota").limit
     }
     pub fn used(&self) -> usize {
-        self.0.lock().expect("quota").used
+        self.active.lock().expect("quota").used
     }
     pub fn resize(&self, limit: usize) {
-        self.0.lock().expect("quota").limit = limit;
+        self.active.lock().expect("quota").limit = limit;
     }
     pub fn take(self: &Arc<Self>) -> Option<Permit> {
-        let mut count = self.0.lock().expect("quota");
+        let mut count = self.active.lock().expect("quota");
         if count.used >= count.limit {
             return None;
         }
@@ -32,7 +40,7 @@ impl Quota {
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.0.0.lock().expect("quota").used -= 1;
+        self.0.active.lock().expect("quota").used -= 1;
     }
 }
 

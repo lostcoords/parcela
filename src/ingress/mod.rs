@@ -1,5 +1,6 @@
 //! HTTPS admission, routing and forwarding for the installation.
 pub(crate) const DASHBOARD_STREAMS: usize = 8;
+pub(crate) const IDLE_UPSTREAMS: usize = 32;
 
 mod backend;
 mod forward;
@@ -19,7 +20,7 @@ mod quota;
 #[cfg(feature = "private-ingress")]
 pub mod tailnet;
 
-pub use backend::{Backend, Channel, Opening, Transport};
+pub use backend::{Backend, Channel, LocalConnection, LocalRequest, Opening, Transport};
 pub use grant::Grant;
 use grant::Grants;
 pub use lease::{Lease, Publication, Witness};
@@ -520,6 +521,7 @@ impl Edge {
                 } else {
                     entry.limits.streams.clone()
                 },
+                pool: Default::default(),
                 _permits: vec![global, user],
                 header_deadline: self.routes.header_deadline,
             });

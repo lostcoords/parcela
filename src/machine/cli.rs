@@ -197,13 +197,32 @@ enum Command {
     },
 }
 
-fn service<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+fn workers(count: usize) -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .worker_threads(count)
         .max_blocking_threads(32)
-        .enable_all()
-        .build()?
-        .block_on(future)
+        .enable_all();
+    builder
+}
+
+fn service<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
+    workers(4).build()?.block_on(future)
+}
+
+/// Only the edge and user service are in the synchronous request path.
+/// Keep the issuer, run supervisors and CLI on their normal schedules.
+pub(super) fn request_runtime(count: usize) -> std::io::Result<tokio::runtime::Runtime> {
+    let mut builder = workers(count);
+    #[cfg(target_os = "macos")]
+    builder.on_thread_start(|| {
+        unsafe extern "C" {
+            fn parcela_request_worker();
+        }
+        // SAFETY: the SDK adapter takes no arguments and affects this worker only.
+        unsafe { parcela_request_worker() };
+    });
+    builder.build()
 }
 
 fn emit(text: &str) -> Result<()> {
@@ -441,11 +460,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Doctor => return doctor(json),
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
         Command::EnrollTailnet { name } => return install::enroll_tailnet_worker(&name),
-        Command::Edge => return service(edge::run()),
+        Command::Edge => return request_runtime(4)?.block_on(edge::run()),
         Command::Issuer => return service(edge::issuer()),
         #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-review"))]
         Command::Review => return service(super::review::run()),
-        Command::Agent { boot } => return service(account::run(boot)),
+        Command::Agent { boot } => return request_runtime(4)?.block_on(account::run(boot)),
         Command::Owner {
             workspace_id,
             run,

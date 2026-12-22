@@ -227,9 +227,10 @@ pub enum Applied {
     Done,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
+    pub local: Option<crate::ingress::LocalRequest>,
     pub run: Uuid,
     pub generation: u64,
     pub protocol: u32,

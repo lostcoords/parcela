@@ -18,7 +18,7 @@ impl Proof {
         &self,
         stream: &std::net::TcpStream,
         client: SocketAddr,
-    ) -> Result<()> {
+    ) -> Result<super::Accepted> {
         let server = self.address();
         diag::verify_client(stream, client, server)?;
         let deadline = Instant::now() + Duration::from_millis(500);
@@ -52,7 +52,11 @@ impl Proof {
             if let Some(owner) = holder
                 && owner.matches(&self.root, &accepted)?
             {
-                return Ok(());
+                return Ok(super::Accepted {
+                    socket: accepted,
+                    holder: owner,
+                    client,
+                });
             }
         }
         bail!("no supervised file descriptor owns the accepted connection on {server}")

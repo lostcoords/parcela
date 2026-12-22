@@ -38,6 +38,7 @@ impl App {
             dashboard: None,
             reservation,
             streams: Arc::new(Quota::new(8)),
+            pool: Default::default(),
             _permits: vec![],
             header_deadline: Duration::from_secs(2),
         });

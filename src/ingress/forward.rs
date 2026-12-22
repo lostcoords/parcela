@@ -1,5 +1,5 @@
-//! Shared HTTP policy for both downstream protocols. Each backend channel
-//! carries one request, so no queued write can escape into a new publication.
+//! Shared HTTP policy for both downstream protocols.
+mod pool;
 use super::{
     Grants,
     lease::{Operation, Reservation},
@@ -9,11 +9,11 @@ use http_body_util::{BodyExt, Empty, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode, Version,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
-    client::conn::http1,
     header::{self, HeaderValue},
     upgrade,
 };
 use hyper_util::rt::TokioIo;
+use pool::Upstream;
 use std::{
     io,
     net::IpAddr,
@@ -45,6 +45,7 @@ pub(super) struct Connection {
     pub identity: String,
     pub dashboard: Option<Arc<super::Dashboard>>,
     pub reservation: Arc<Reservation>,
+    pub pool: pool::Pool,
     pub streams: Arc<super::quota::Quota>,
     pub _permits: Vec<OwnedSemaphorePermit>,
     pub header_deadline: Duration,
@@ -83,7 +84,17 @@ impl Body for Upload {
 struct Download {
     op: Arc<Operation>,
     body: Incoming,
-    _driver: oneshot::Sender<()>,
+    driver: Option<Upstream>,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        if self.body.is_end_stream()
+            && let Some(upstream) = self.driver.take()
+        {
+            upstream.release(&self.op.route);
+        }
+    }
 }
 
 impl Body for Download {
@@ -185,6 +196,7 @@ pub(super) async fn handle(
     conn: Arc<Connection>,
     interim: Option<mpsc::Sender<Interim>>,
 ) -> Reply {
+    let started = super::elapsed().ok();
     if let Err(code) = policy::authorize(&req, &conn.name, conn.port) {
         return empty(code);
     }
@@ -300,7 +312,7 @@ pub(super) async fn handle(
     let result = tokio::select! {
         biased;
         _ = op.revoked() => return empty(StatusCode::SERVICE_UNAVAILABLE),
-        result = send(req, op.clone(), conn.header_deadline, interim) => result,
+        result = send(req, op.clone(), &conn, interim, started) => result,
     };
     // The driver may exit between the two polls above. Never report 502
     // or return a successful 101 for an already withdrawn operation.
@@ -343,7 +355,7 @@ pub(super) async fn handle(
             Download {
                 op: op.clone(),
                 body,
-                _driver: driver,
+                driver: Some(driver),
             }
             .boxed_unsync()
         })
@@ -367,31 +379,26 @@ pub(super) async fn handle(
 async fn send(
     mut req: Request<Payload>,
     op: Arc<Operation>,
-    deadline: Duration,
+    conn: &Connection,
     interim: Option<mpsc::Sender<Interim>>,
-) -> Result<(Response<Incoming>, oneshot::Sender<()>), StatusCode> {
-    let stream = timeout(Duration::from_secs(3), op.route.open())
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let (mut sender, conn) = http1::Builder::new()
-        .max_buf_size(64 * 1024)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let (driver, closed) = oneshot::channel();
+    started: Option<Duration>,
+) -> Result<(Response<Incoming>, Upstream), StatusCode> {
+    let deadline = conn.header_deadline;
+    let started = started.filter(|_| !req.headers().contains_key(header::UPGRADE));
+    let reusable = started.is_some()
+        && !op.route.dashboard
+        && op.route.grants.is_none()
+        && matches!(*req.method(), Method::GET | Method::HEAD)
+        && req.body().is_end_stream();
+    let mut upstream = timeout(
+        Duration::from_secs(3),
+        Upstream::checkout(conn, &op, reusable, started),
+    )
+    .await
+    .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??;
     if !op.active() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let driver_op = op.clone();
-    tokio::spawn(async move {
-        tokio::select! {
-            biased;
-            _ = closed => {},
-            _ = driver_op.revoked() => {},
-            _ = conn.with_upgrades() => {}
-        }
-    });
     if let Some(interim) = interim {
         let op = op.clone();
         let hints = std::sync::atomic::AtomicU8::new(0);
@@ -432,13 +439,13 @@ async fn send(
         let sent = (!body.is_end_stream()).then_some(sent);
         Upload { op, body, sent }
     });
-    let request = sender.send_request(request);
+    let request = upstream.sender.send_request(request);
     tokio::pin!(request);
     let response = tokio::select! {
         response = &mut request => response,
         _ = complete => timeout(deadline, request).await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?,
     };
     response
-        .map(|response| (response, driver))
+        .map(|response| (response, upstream))
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }

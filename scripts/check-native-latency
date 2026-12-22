@@ -1,0 +1,36 @@
+#!/bin/sh
+# Opt-in local diagnostics. No installed services, trust changes or external routes.
+set -eu
+usage() {
+    echo 'usage: scripts/check-native-latency [--cpu N | --tcp-table (macOS only)]' >&2
+    exit 2
+}
+unset PARCELA_TEST_CPU_WORKERS
+if [ "${1:-}" = --cpu ]; then
+    [ "$#" -eq 2 ] || usage
+    export PARCELA_TEST_CPU_WORKERS="$2"
+    shift 2
+fi
+cd "$(dirname "$0")/.."
+export PARCELA_NO_TRUST=1 DO_NOT_TRACK=1
+# The account catalog rejects paths with a symlink component.
+physical=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+export TMPDIR="$physical"
+if [ "$#" -ne 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != --tcp-table ] || [ "$(uname -s)" != Darwin ]; then
+        usage
+    fi
+    probe=$(mktemp -d)
+    trap 'rm -rf -- "$probe"' EXIT
+    xcrun clang -O2 -Wall -Wextra -Werror tests/macos/tcp-latency.c -o "$probe/latency"
+    uptime
+    "$probe/latency"
+    exit 0
+fi
+node scripts/native/benchmark.mjs
+"${PARCELA_TEST_JJ:-jj}" --version
+# A single release build, no concurrent benchmark clients across workloads.
+cargo test --locked --release --lib -- --ignored --exact --nocapture --test-threads=1 \
+    machine::account::restart::tests::workspace_renewals \
+    machine::account::routes::latency::sibling_worktrees \
+    machine::account::routes::latency::warm_requests

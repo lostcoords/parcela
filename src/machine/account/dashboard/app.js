@@ -962,8 +962,44 @@
       } : {}),
       'Next step': routeHelp(ws, ep)
     }));
+    if (ep.route === 'published') {
+      connection.append(ep.local_timings ? localTimings(ep.local_timings)
+        : note('Local request timings appear after the first app response.'));
+    }
     row.append(connection);
     return row;
+  }
+
+  function localTimings(timing) {
+    const table = element('table', 'timings');
+    const duration = us => us < 1000 ? us + ' µs' :
+      us < 1000000 ? Number((us / 1000).toFixed(1)) + ' ms' : (us / 1000000).toFixed(2) + ' s';
+    const pending = timing.waiting ? note(noun(timing.waiting, 'request') +
+      ' awaiting the first byte · Longest wait ' + duration(timing.oldest_us)) : null;
+    if (!timing.count) return pending;
+    const heading = (label, scope) => {
+      const th = element('th', '', label);
+      th.scope = scope;
+      return th;
+    };
+    table.append(element('caption', '', 'Local request timings'),
+      element('thead', '', element('tr', '', ...['Stage', 'Latest', 'P95', 'Slowest'].map(label => heading(label, 'col')))));
+    const body = element('tbody', '');
+    for (const [name, values] of [
+      ['Queue and dispatch', timing.queue_us],
+      ['Connect and verify', timing.connect_us],
+      ['Wait for app', timing.wait_us],
+      ['Time to first byte', timing.ttfb_us]
+    ]) {
+      body.append(element('tr', '', heading(name, 'row'),
+        ...[values.last, values.p95, values.slowest].map(us => element('td', '', duration(us)))));
+    }
+    table.append(body);
+    return div('local-timings', pending, table,
+      note('Last ' + noun(timing.count, 'response') + ' · ' + timing.reused + ' reused an app connection. ' +
+        (timing.last_reused ? 'The latest request reused its connection.' : 'The latest request opened a new connection.')),
+      note('From HTTPS request headers to the first byte from the app. Queue includes dispatch to the user service. ' +
+        'App wait includes the upload. P95 is per row. Slowest shows one request.'));
   }
 
   function unsupported(title, description) {

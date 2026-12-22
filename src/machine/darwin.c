@@ -5,6 +5,7 @@
 #include <mach-o/dyld.h>
 #include <membership.h>
 #include <netinet/in.h>
+#include <pthread/qos.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,12 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+// Browser requests wait for both I/O and blocking verification workers.
+// This is a thread scheduling hint. Failure leaves normal scheduling intact.
+void parcela_request_worker(void) {
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+}
 
 int parcela_current_executable(int fd) {
     struct stat st;

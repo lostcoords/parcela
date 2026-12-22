@@ -350,7 +350,7 @@ impl Slot {
 
     /// Withdraw a changed listener at once. Only the registered guardian
     /// may stop this command. A new holder of the port is never signalled.
-    fn check_http(&mut self, node: &Node, logs: &Path, now: Instant) -> Result<bool> {
+    fn check_http(&mut self, node: &Node, logs: &Path, now: Instant, valid: bool) -> Result<bool> {
         let Some(Probe::Http { port, host, path }) = &node.probe else {
             unreachable!("HTTP service required")
         };
@@ -359,7 +359,7 @@ impl Slot {
         }
         let mut changed = false;
         if let Some(proof) = &self.listener {
-            if proof.revalidate().is_ok() {
+            if valid {
                 return Ok(false);
             }
             self.lost_listener = Some(LostListener::new(proof.stamp().clone()));
@@ -802,6 +802,12 @@ impl Supervisor {
     fn probe(&mut self, record: &mut impl FnMut(&Self) -> Result<()>) -> Result<bool> {
         let mut changed = false;
         let now = Instant::now();
+        let listeners: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|s| s.listener.as_ref())
+            .collect();
+        let mut checks = VerifiedListener::revalidate_group(&listeners).into_iter();
         for index in 0..self.nodes.len() {
             let awaited = self.nodes[index].probe.is_some()
                 || self.nodes.iter().zip(&self.slots).any(|(node, slot)| {
@@ -813,7 +819,8 @@ impl Supervisor {
             let node = &self.nodes[index];
             let slot = &mut self.slots[index];
             if matches!(node.probe, Some(Probe::Http { .. })) {
-                changed |= slot.check_http(node, &self.logs, now)?;
+                let valid = slot.listener.is_some() && checks.next().expect("listener check");
+                changed |= slot.check_http(node, &self.logs, now, valid)?;
                 continue;
             }
             // An already-ready native worker can have a request-specific

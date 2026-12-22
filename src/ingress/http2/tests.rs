@@ -62,6 +62,7 @@ async fn queued_replies(flush_headers: bool) {
         dashboard: None,
         reservation,
         streams: quota.clone(),
+        pool: Default::default(),
         _permits: vec![],
         header_deadline: Duration::from_secs(10),
     });

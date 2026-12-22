@@ -135,10 +135,13 @@ fn clean(line: &str) -> String {
 
 pub(crate) fn clean_line(line: &str, keep_color: bool) -> String {
     let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.bytes().all(|b| matches!(b, b' '..=b'~' | b'\t')) {
+        return line.to_owned();
+    }
     let mut text = String::with_capacity(line.len());
     let mut colored = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut chars = line.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
         if c != '\x1b' {
             if c == '\t' || !c.is_control() {
                 text.push(c);
@@ -147,35 +150,31 @@ pub(crate) fn clean_line(line: &str, keep_color: bool) -> String {
         }
         match chars.next() {
             // CSI: parameters 0x30-0x3F, intermediates 0x20-0x2F, one final byte 0x40-0x7E.
-            Some('[') => {
-                let mut parameters = String::new();
-                while let Some(&next) = chars.peek().filter(|c| ('\x30'..='\x3f').contains(*c)) {
-                    parameters.push(next);
-                    chars.next();
+            Some((_, '[')) => {
+                let mut sgr = keep_color;
+                while let Some((_, c)) = chars.next_if(|(_, c)| ('\x30'..='\x3f').contains(c)) {
+                    sgr &= c.is_ascii_digit() || c == ';' || c == ':';
                 }
-                let mut intermediates = false;
-                while chars.next_if(|c| ('\x20'..='\x2f').contains(c)).is_some() {
-                    intermediates = true;
+                while chars
+                    .next_if(|(_, c)| ('\x20'..='\x2f').contains(c))
+                    .is_some()
+                {
+                    sgr = false;
                 }
                 // A malformed sequence is dropped up to here; what follows is read as text.
-                if let Some(last) = chars.next_if(|c| ('\x40'..='\x7e').contains(c))
-                    && last == 'm'
-                    && keep_color
-                    && !intermediates
-                    && parameters
-                        .chars()
-                        .all(|c| c.is_ascii_digit() || c == ';' || c == ':')
+                if let Some((end, 'm')) = chars.next_if(|(_, c)| ('\x40'..='\x7e').contains(c))
+                    && sgr
                 {
-                    text.push_str("\x1b[");
-                    text.push_str(&parameters);
-                    text.push('m');
+                    text.push_str(&line[start..=end]);
                     colored = true;
                 }
             }
             // OSC, DCS, SOS, PM and APC strings run to BEL or ST.
-            Some(']' | 'P' | 'X' | '^' | '_') => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || (next == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+            Some((_, ']' | 'P' | 'X' | '^' | '_')) => {
+                while let Some((_, next)) = chars.next() {
+                    if next == '\x07'
+                        || (next == '\x1b' && chars.next_if(|(_, c)| *c == '\\').is_some())
+                    {
                         break;
                     }
                 }
@@ -206,6 +205,15 @@ mod tests {
         assert_eq!(clean("\x1b[\r\x08mspoof"), "mspoof");
         assert_eq!(clean("a\x1b7b\u{9b}2Jc"), "ab2Jc");
         assert_eq!(clean("\x1bPq#0\x1b\\d"), "d");
+    }
+
+    #[test]
+    fn only_plain_sgr_survives_between_multibyte_characters() {
+        let line = "あ\x1b[38:2:1:2:3m🍂\x1b[?1m\x1b[2 mい";
+        assert_eq!(clean(line), "あ\x1b[38:2:1:2:3m🍂い\x1b[0m");
+        assert_eq!(clean_line(line, false), "あ🍂い");
+        assert_eq!(clean(" ~\tplain\r"), " ~\tplain");
+        assert_eq!(clean("a\x7fb\x00c"), "abc");
     }
 
     #[test]
