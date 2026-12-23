@@ -43,6 +43,18 @@ Native.9, protocol 12. These are partial results.
   x86-64 target passed cross-compiled Clippy. These checks do not cover
   the full Linux x86-64 private build, installation VMs or two real OS logins.
 
+**N8, N11 · Installed Mac at `86e0eb84`.** The first staging attempt
+stopped on an outdated directory check in the local upgrade helper before
+changing the running installation. After correcting that check, the approved
+upgrade from native.8 preserved enrollment, CA fingerprint and the primary
+port. The CLI, edge, issuer and user service reported native.9. The existing
+app restarted and returned HTTP 200 on its original HTTPS health URL.
+The shortcut returned HTTP 303 to the existing account dashboard on both
+loopback families at 443 and 1443. A separate request to
+`https://parcela.localhost/` with system trust and ordinary name resolution
+also returned HTTP 303 over HTTP/2. The dashboard JavaScript and CSS matched
+the local build byte for byte.
+
 To repeat the local browser check with Playwright and Chromium installed
 under `tests/fixtures/hmr`, run as an ordinary developer in the repository.
 
