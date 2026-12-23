@@ -36,7 +36,7 @@ pub struct Request {
     #[cfg_attr(test, schemars(extend("const" = 1)))]
     schema: u32,
     /// Local HTTPS listener. Omit to retain the current port. New installations use 1443.
-    local: Option<Local>,
+    local: Option<LocalSettings>,
     /// Linux native-lan requires a private IPv4 link, Avahi and an unprivileged HTTPS port.
     /// Omit to keep the link. Use false to disable LAN. Changing or removing the link clears
     /// prior account permissions.
@@ -111,6 +111,18 @@ enum LanSetting {
     Off(#[cfg_attr(test, schemars(extend("const" = false)))] bool),
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(rename = "Local"))]
+#[serde(deny_unknown_fields)]
+struct LocalSettings {
+    /// HTTPS on both 127.0.0.1 and ::1. Use 443 or an unprivileged port.
+    #[cfg_attr(test, schemars(extend("anyOf" = [{"const": 443}, {"minimum": 1024}], "maximum" = 65535)))]
+    port: u16,
+    /// Also reserve loopback TCP 443 for the dashboard only. Omit to keep the existing choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dashboard_443: Option<bool>,
+}
+
 impl Request {
     pub fn from_args(opts: &Install, current: Option<&Machine>) -> Result<Self> {
         let selecting = !opts.account.is_empty() || !opts.reenroll.is_empty();
@@ -121,6 +133,7 @@ impl Request {
                     && !quotas
                     && opts.disable.is_empty()
                     && opts.port.is_none()
+                    && opts.dashboard_443.is_none()
                     && opts.backend_first.is_none()
                     && opts.backend_last.is_none(),
                 "use --policy on its own"
@@ -138,7 +151,12 @@ impl Request {
         ensure!(selecting || !quotas, "select an account for quota changes");
         let mut request = Self {
             schema: 1,
-            local: opts.port.map(|port| Local { port }),
+            local: (opts.port.is_some() || opts.dashboard_443.is_some()).then(|| LocalSettings {
+                port: opts
+                    .port
+                    .unwrap_or_else(|| current.map(|m| m.local).unwrap_or_default().port),
+                dashboard_443: opts.dashboard_443,
+            }),
             ..Self::default()
         };
         if opts.backend_first.is_some() || opts.backend_last.is_some() {
@@ -206,14 +224,19 @@ impl Request {
             issuer_uid: roles.issuer,
             #[cfg(target_os = "macos")]
             service_ids: roles.principals,
-            local: Local { port: 1443 },
+            local: Local::default(),
             backend: Backend::default(),
             lan: None,
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
             tailnet: None,
             accounts: Vec::new(),
         });
-        machine.local = self.local.unwrap_or(machine.local);
+        if let Some(local) = self.local {
+            machine.local.port = local.port;
+            if let Some(enabled) = local.dashboard_443 {
+                machine.local.dashboard_443 = enabled;
+            }
+        }
         machine.backend = self.backend.unwrap_or(machine.backend);
         match &self.lan {
             Some(LanSetting::Network(network)) if machine.lan.as_ref() != Some(network) => {
@@ -356,6 +379,42 @@ impl Request {
         machine.validate()?;
         Ok((machine, proofs))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_listener_is_an_explicit_independent_choice() -> Result<()> {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Args {
+        #[command(flatten)]
+        install: Install,
+    }
+
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../specs/schema/policy-v1.json"))?;
+    let generated = serde_json::to_value(schemars::schema_for!(Request))?;
+    assert_eq!(generated["$defs"]["Local"], schema["$defs"]["Local"]);
+    let previous: Local = serde_json::from_str(r#"{"port":32443}"#)?;
+    assert_eq!(serde_json::to_string(&previous)?, r#"{"port":32443}"#);
+    let mut machine = crate::machine::policy::tests::fixture();
+    machine.local = previous;
+    for enabled in [true, false] {
+        let args = Args::try_parse_from(["install", "--dashboard-443", &enabled.to_string()])?;
+        let request = Request::from_args(&args.install, Some(&machine))?;
+        let local = request.local.unwrap();
+        assert_eq!(local.port, 32443);
+        assert_eq!(local.dashboard_443, Some(enabled));
+        let yaml = format!("schema: 1\nlocal: {{ port: 32443, dashboard_443: {enabled} }}\n");
+        assert_eq!(serde_saphyr::from_str::<Request>(&yaml)?, request);
+        machine.local.dashboard_443 = enabled;
+        let keep = Args::try_parse_from(["install", "--port", "1443"])?;
+        let keep = Request::from_args(&keep.install, Some(&machine))?;
+        assert_eq!(keep.local.unwrap().dashboard_443, None);
+    }
+    assert!(Args::try_parse_from(["install", "--dashboard-443"]).is_err());
+    Ok(())
 }
 
 #[cfg(all(test, not(all(target_os = "linux", feature = "native-tailnet"))))]

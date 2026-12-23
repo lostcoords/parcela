@@ -200,6 +200,12 @@ pub(super) async fn handle(
     if let Err(code) = policy::authorize(&req, &conn.name, conn.port) {
         return empty(code);
     }
+    if let Some(shortcut) = &conn.reservation.shortcut {
+        let Some(_permit) = conn.streams.take() else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        return shortcut.handle(req, conn.port).await;
+    }
     let Some(route) = conn.reservation.current() else {
         return unavailable(&req, &conn);
     };

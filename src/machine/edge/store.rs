@@ -555,6 +555,11 @@ fn apply_policy(tx: &Transaction<'_>, policy: &Machine) -> Result<()> {
 /// The issuer independently checks its read-only view. Failures opening the
 /// file are transient errors. Only an authoritative denial retires a key.
 pub fn authorized(policy: &Machine, name: &str, binding: Uuid) -> Result<bool> {
+    // The only installation-owned origin. It has no account row, and
+    // neither an endorsement nor a project reservation can select it.
+    if name == crate::ingress::shortcut::HOST {
+        return Ok(binding == policy.id);
+    }
     let Some(owner) = assignment(&database(), policy, name, binding)? else {
         return Ok(false);
     };

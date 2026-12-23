@@ -1,5 +1,5 @@
-//! launchd owns the exact TCP pair from boot. Before committing a policy,
-//! require the designated edge process to prove it has activated both
+//! launchd owns the exact TCP pairs from boot. Before committing a policy,
+//! require the designated edge process to prove it has activated all
 //! descriptors. No account proof or signing key crosses this channel.
 pub(super) mod identities;
 mod launchd;
@@ -7,7 +7,10 @@ mod sockets;
 mod upgrade;
 pub(super) use upgrade::Upgrade;
 
-use super::files::{self, Documents, Links};
+use super::{
+    activation,
+    files::{self, Documents, Links},
+};
 use crate::machine::{
     edge, ipc,
     policy::{self, EDGE_SOCKET, EXECUTABLE, ISSUER_SOCKET, Machine, read_admin},
@@ -147,8 +150,8 @@ fn wait<F: Future<Output = Result<()>>>(mut verify: impl FnMut(Jobs) -> F) -> Re
 
 fn pair(machine: &Machine, jobs: &Jobs) -> Result<()> {
     ensure!(
-        jobs.check_port(machine.local.port, &[machine.local.port])?,
-        "launchd did not reserve both exact loopback addresses"
+        activation::reserved(jobs, machine.local, &[machine.local])?,
+        "launchd did not reserve all exact loopback addresses"
     );
     Ok(())
 }
@@ -167,7 +170,7 @@ fn wait_for_claim(machine: &Machine) -> Result<()> {
         pair(machine, &jobs)?;
         claim(machine, jobs.require_pid(EDGE_JOB)?).await
     })
-    .context("edge did not confirm both launchd sockets; machine policy has not been published")
+    .context("edge did not confirm all launchd sockets; machine policy has not been published")
 }
 
 pub(super) fn reserve(
@@ -192,13 +195,15 @@ pub(super) fn reserve(
     let docs = documents(machine);
     files::write(Path::new(&path), &docs[&path], 0o644, 0)?;
     verify_unit_paths()?;
-    ensure!(
-        !sockets::reserved(machine.local.port, false)?,
-        "requested port is occupied"
-    );
+    for port in machine.local.ports() {
+        ensure!(
+            !sockets::reserved(port, false)?,
+            "requested TCP port {port} is occupied"
+        );
+    }
     bootstrap(EDGE_JOB)?;
     // A matching kernel table alone cannot prove that launchd transferred
-    // both descriptors to our process. Keep rollback available until it does.
+    // every descriptor to our process. Keep rollback available until it does.
     wait_for_claim(machine)
 }
 

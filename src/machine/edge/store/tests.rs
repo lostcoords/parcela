@@ -44,7 +44,7 @@ fn fixture() -> (TempDir, Machine, Store, Plan) {
         issuer_uid: 981,
         #[cfg(target_os = "macos")]
         service_ids: crate::machine::policy::ServiceIds::new(),
-        local: Local { port: 1443 },
+        local: Local::default(),
         backend: Backend::default(),
         lan: None,
         #[cfg(all(target_os = "linux", feature = "native-tailnet"))]

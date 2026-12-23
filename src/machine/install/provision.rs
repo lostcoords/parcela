@@ -205,8 +205,16 @@ fn preflight(
         }
         complete &= platform::boot::preflight(&jobs, owned, machine)?;
     }
-    let owned_ports: Vec<_> = owned.iter().map(|i| i.machine.local.port).collect();
-    let reserved = next.is_some() && jobs.check_port(machine.local.port, &owned_ports)?;
+    let owned_listeners: Vec<_> = owned.iter().map(|i| i.machine.local).collect();
+    // Removing an extra pair must reload the job even when all requested
+    // sockets are already present in the old, larger set.
+    let reserved = next.is_some()
+        && activation::reserved(&jobs, machine.local, &owned_listeners)?
+        && (change.stage != Stage::Claiming
+            || journal
+                .installed
+                .as_ref()
+                .is_none_or(|old| old.machine.local == machine.local));
     #[cfg(target_os = "macos")]
     let reserved = reserved
         && (change.stage != Stage::Claiming
@@ -343,6 +351,11 @@ fn report(
     if !removing && machine.tailnet.is_some() {
         audiences.push("tailnet");
     }
+    let mut local =
+        json!({"protocol": "tcp", "addresses": activation::addresses(machine.local.port)});
+    if machine.local.extra_dashboard() {
+        local["dashboard_addresses"] = json!(activation::addresses(443));
+    }
     let result = json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
         "rotate_intermediate": change.rotate_from.is_some(),
@@ -352,7 +365,7 @@ fn report(
         "executable": EXECUTABLE, "sha256": item.sha256, "services": services,
         "edge_uid": machine.edge_uid, "issuer_uid": machine.issuer_uid,
         "files": files, "state": STATE, "runtime": RUNTIME, "accounts": accounts,
-        "local": {"protocol": "tcp", "addresses": activation::addresses(machine.local.port)},
+        "local": local,
         "previous_port": old_port, "backend": machine.backend,
         "lan": machine.lan, "audiences": audiences,
         "port_change": old_port.filter(|port| *port != machine.local.port).map(|_| "Existing HTTPS URLs, bookmarks, browser origins and callback allowlists will change."),
@@ -866,7 +879,7 @@ fn apply(
     }
     let upgrade = old.is_some_and(|d| d.sha256 != target.sha256 || d.machine.lan != machine.lan);
     let restart_both = platform::before_policy(machine, rotate, upgrade, check.reserved)?;
-    // Last durable commit point: PID 1 must already own both addresses.
+    // Last durable commit point: PID 1 must already own every socket.
     files::write(
         Path::new(POLICY),
         &serde_json::to_string_pretty(machine)?,

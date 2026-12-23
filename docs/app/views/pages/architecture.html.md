@@ -47,7 +47,7 @@ A workspace can report `application_ready: true` while its route is still pendin
 
 ![The edge checks the HTTPS name and live route. The user service checks the listening process before it connects to the application.](../diagrams/request.mmd)
 
-The installation listens on `127.0.0.1` and `::1`, normally on TCP port 1443. Both sockets belong to the installation. An administrator can select port 443 if both loopback addresses are available.
+The installation listens on `127.0.0.1` and `::1`, normally on TCP port 1443. Both sockets belong to the installation. An administrator can select port 443 for the whole installation or reserve it for the [dashboard shortcut](/docs/installation#dashboard-shortcut) alone. Both loopback addresses must be available. The shortcut sends browsers to a live account dashboard. Only the account dashboard can sign in a browser or run a command.
 
 A **reservation** keeps a hostname for a workspace. A **lease** is time-limited permission to serve a particular run at that address. The user service renews it while the process and route still match. A stale run can't renew a replacement's lease.
 

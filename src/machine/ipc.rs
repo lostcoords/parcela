@@ -23,7 +23,7 @@ use tokio::{
 // v12 binds a dedicated, reusable proof channel to one local relay.
 // A later request carries only a timestamp, never a new target.
 pub const VERSION: u32 = 12;
-pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.8");
+pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-native.9");
 const LIMIT: usize = 256 * 1024;
 
 pub fn uid() -> u32 {

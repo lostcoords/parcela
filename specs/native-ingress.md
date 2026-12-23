@@ -61,7 +61,7 @@ parcela trust
 
 1. Preflight platform, executable ownership, previous installations, ports and state. Print affected accounts, services, filesystem locations, network audiences and any conflicts before changing the machine. Support `install --plan` without writes.
 2. Provision the root-owned executable and service definitions. Start the machine HTTPS service under a dedicated low-privilege identity and provision a separate local issuer. Register Alice explicitly. Project commands never inherit installation privileges. Installs are idempotent. A second invocation cannot replace another user's registration.
-3. Reserve one local HTTPS port on exact loopback addresses. Default to 1443. The operator may explicitly choose 443 for portless HTTPS. Preflight both address families, wildcard listeners and socket activation. Leave port 80 and existing proxies untouched. Refuse a collision and explain the alternatives. A chosen 443 can block a future wildcard proxy even with no apps running. See [listener options and the current Tower and Mac routes](native-ingress-urls.md#listener-options).
+3. Reserve the primary local HTTPS port on exact loopback addresses. Default to 1443. The operator may explicitly choose 443 for all local names or add a second pair on 443 exclusively for the dashboard shortcut. Preflight both address families, wildcard listeners and socket activation. Leave port 80 and existing proxies untouched. Refuse a collision and explain the alternatives. A chosen 443 can block a future wildcard proxy even with no apps running. See [listener options and the current Tower and Mac routes](native-ingress-urls.md#listener-options).
 4. Explain trust and display the CA fingerprint. Only `parcela trust` on a terminal with explicit OS approval installs trust. Declining leaves HTTPS available for clients using the exported CA. Automation receives instructions, never an interactive trust attempt.
 5. `parcela doctor` verifies compatibility, account registration, service reachability, listener, certificate and trust status. It separates required failures from optional integrations.
 
@@ -167,7 +167,7 @@ Use the [native schemas and examples](schema/README.md) for each input and the J
 
 ## Sharing and identity
 
-**Decision on readability.** Keep `shop` and `signup-shop` as the human names. Append a stable 10-character random suffix to trusted app hosts and a 16-character suffix to disposable preview hosts. The [origin reuse experiment](native-ingress-urls.md#the-name-decision) reproduced stale UI on the same hostname after restart. No short alias or bare-name redirects. Provide Open and Copy URL directly in CLI results and the dashboard.
+**Decision on readability.** Keep `shop` and `signup-shop` as the human names. Append a stable 10-character random suffix to trusted app hosts and a 16-character suffix to disposable preview hosts. The [origin reuse experiment](native-ingress-urls.md#the-name-decision) reproduced stale UI on the same hostname after restart. Keep bare names and redirects out of application routing. The installation owns one navigation shortcut at `parcela.localhost` for the local dashboard. Provide Open and Copy URL directly in CLI results and the dashboard.
 
 | Example | Who sets it up | Admission |
 | --- | --- | --- |

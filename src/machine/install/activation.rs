@@ -1,6 +1,7 @@
-//! The edge inherits the exact loopback pair. Port 443 needs no capabilities
+//! The edge inherits exact loopback pairs. Port 443 needs no capabilities
 //! in Parcela itself. Verify descriptors before converting them for Tokio.
-use super::Machine;
+use super::{Machine, platform::Jobs};
+use crate::machine::policy::Local;
 use anyhow::{Context, Result, ensure};
 use std::{
     io,
@@ -15,39 +16,56 @@ pub(super) fn addresses(port: u16) -> [SocketAddr; 2] {
     ]
 }
 
-pub(super) fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
+/// Check even the second port when the first has no reservation. An
+/// occupied extra pair must fail preflight before changing the primary.
+pub(super) fn reserved(jobs: &Jobs, local: Local, owned: &[Local]) -> Result<bool> {
+    let mut ready = true;
+    for port in local.ports() {
+        let claim = jobs.check_port(port, owned);
+        ready &= if port == 443 && local.extra_dashboard() {
+            claim.context("dashboard TCP 443 unavailable, keep the current listener and use --dashboard-443 false")?
+        } else {
+            claim?
+        };
+    }
+    Ok(ready)
+}
+
+pub(super) fn listeners(machine: &Machine) -> Result<Vec<TcpListener>> {
     // SAFETY: geteuid has no parameters or failure case.
     ensure!(
         unsafe { libc::geteuid() } == machine.edge_uid,
         "edge service identity mismatch"
     );
-    pair(inherited()?, machine.local.port)
+    let count = machine.local.ports().count() * 2;
+    verify(inherited(count)?, machine.local.ports())
 }
 
 #[cfg(target_os = "linux")]
-fn inherited() -> Result<[TcpListener; 2]> {
+fn inherited(count: usize) -> Result<Vec<TcpListener>> {
     use std::env;
     ensure!(
         env::var("LISTEN_PID")
             .ok()
             .and_then(|pid| pid.parse::<u32>().ok())
             == Some(std::process::id())
-            && env::var("LISTEN_FDS").as_deref() == Ok("2"),
-        "expected two systemd listeners for this edge process"
+            && env::var("LISTEN_FDS").ok().and_then(|n| n.parse().ok()) == Some(count),
+        "expected {count} systemd listeners for this edge process"
     );
-    Ok([owned(3)?, owned(4)?])
+    (3..3 + i32::try_from(count)?).map(owned).collect()
 }
 
 #[cfg(target_os = "linux")]
 fn owned(raw: std::os::fd::RawFd) -> Result<TcpListener> {
     // Duplicate instead of taking ownership of an arbitrary integer. Both
-    // copies must stay out of any future exec.
+    // copies must stay out of any future exec. Duplicate above the entire
+    // four-descriptor range so a missing descriptor cannot be filled in.
     // SAFETY: integer-only fcntl operations on inherited descriptors.
     let fd = unsafe {
         if libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
             return Err(io::Error::last_os_error().into());
         }
-        libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 5)
+        libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 7)
     };
     if fd == -1 {
         return Err(io::Error::last_os_error().into());
@@ -57,20 +75,23 @@ fn owned(raw: std::os::fd::RawFd) -> Result<TcpListener> {
 }
 
 #[cfg(target_os = "macos")]
-fn inherited() -> Result<[TcpListener; 2]> {
+fn inherited(count: usize) -> Result<Vec<TcpListener>> {
     unsafe extern "C" {
-        fn parcela_activate_https(pair: *mut i32) -> i32;
+        fn parcela_activate_https(listeners: *mut i32, expected: usize) -> i32;
     }
-    let mut raw = [-1; 2];
-    // SAFETY: the output has space for two descriptors. The adapter closes
+    let mut raw = vec![-1; count];
+    // SAFETY: the output has space for count descriptors. The adapter closes
     // all returned descriptors on failure and frees launchd's allocation.
-    let error = unsafe { parcela_activate_https(raw.as_mut_ptr()) };
+    let error = unsafe { parcela_activate_https(raw.as_mut_ptr(), count) };
     if error != 0 {
         return Err(io::Error::from_raw_os_error(error))
-            .context("expected two launchd HTTPS sockets");
+            .with_context(|| format!("expected {count} launchd HTTPS sockets"));
     }
-    // SAFETY: launch_activate_socket transferred two distinct descriptors.
-    Ok(raw.map(|fd| TcpListener::from(unsafe { OwnedFd::from_raw_fd(fd) })))
+    // SAFETY: launch_activate_socket transferred distinct descriptors.
+    Ok(raw
+        .into_iter()
+        .map(|fd| TcpListener::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+        .collect())
 }
 
 #[cfg(target_os = "linux")]
@@ -113,25 +134,56 @@ fn exclusive_tcp(listener: &TcpListener) -> Result<bool> {
     Ok(unsafe { parcela_tcp_listener(listener.as_raw_fd()) } == 0)
 }
 
-fn pair(mut listeners: [TcpListener; 2], port: u16) -> Result<[TcpListener; 2]> {
-    if listeners[0].local_addr()?.is_ipv6() {
-        listeners.swap(0, 1);
-    }
-    for (listener, expected) in listeners.iter().zip(addresses(port)) {
+// Neither service manager is required to deliver descriptors in policy
+// order. Consume each exact address once, rejecting duplicates and extras.
+fn verify(
+    mut listeners: Vec<TcpListener>,
+    ports: impl IntoIterator<Item = u16>,
+) -> Result<Vec<TcpListener>> {
+    let mut ordered = Vec::with_capacity(listeners.len());
+    for expected in ports.into_iter().flat_map(addresses) {
+        let index = listeners
+            .iter()
+            .position(|socket| socket.local_addr().ok() == Some(expected))
+            .with_context(|| format!("missing TCP listener on {expected}"))?;
+        let listener = listeners.swap_remove(index);
         ensure!(
-            listener.local_addr()? == expected && exclusive_tcp(listener)?,
+            exclusive_tcp(&listener)?,
             "expected an exclusive TCP listener on {expected}"
         );
         listener
             .set_nonblocking(true)
             .context("configure inherited HTTPS socket")?;
+        ordered.push(listener);
     }
-    Ok(listeners)
+    ensure!(listeners.is_empty(), "unexpected extra listener");
+    Ok(ordered)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pair(listeners: [TcpListener; 2], port: u16) -> Result<Vec<TcpListener>> {
+        verify(listeners.into(), [port])
+    }
+
+    fn check_dashboard_pair(ipv4: TcpListener, ipv6: TcpListener, extra: u16) -> Result<()> {
+        let port = ipv4.local_addr()?.port();
+        let [v4, v6] = addresses(port);
+        assert!(verify(vec![ipv4.try_clone()?, ipv6.try_clone()?], [port, extra]).is_err());
+        let [other4, other6] = addresses(extra);
+        let web4 = TcpListener::bind(other4)?;
+        let web6 = TcpListener::bind(other6)?;
+        let both = verify(vec![web6, ipv4, web4, ipv6], [port, extra])?;
+        let actual = both
+            .iter()
+            .map(TcpListener::local_addr)
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(actual, [v4, v6, other4, other6]);
+        assert!(verify(both, [port]).is_err());
+        Ok(())
+    }
 
     /// Run with loopback enabled in a disposable network namespace.
     #[test]
@@ -153,6 +205,7 @@ mod tests {
         assert!(pair([owned(udp.as_raw_fd()).unwrap(), ipv6_copy()], port).is_err());
         let foreign = TcpListener::bind(SocketAddr::from(([127, 0, 0, 2], port))).unwrap();
         assert!(pair([foreign, ipv6_copy()], port).is_err());
+        check_dashboard_pair(ipv4, ipv6, port + 1).unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -175,7 +228,9 @@ mod tests {
             )
             .is_err()
         );
-        assert!(inherited().is_err());
+        assert!(inherited(2).is_err());
+        check_dashboard_pair(ipv4, ipv6, 38438)?;
+        assert!(inherited(4).is_err());
         Ok(())
     }
 }

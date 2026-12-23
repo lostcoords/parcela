@@ -38,11 +38,11 @@ pub fn plist(label: &str) -> String {
 }
 
 pub fn documents(machine: &Machine) -> Documents {
-    let port = machine.local.port;
     let mut sockets = String::from("<key>Sockets</key><dict><key>HTTPS</key><array>\n");
-    for (family, address) in [("IPv4", "127.0.0.1"), ("IPv6", "::1")] {
-        sockets.push_str(&format!(
-            r#"<dict>
+    for port in machine.local.ports() {
+        for (family, address) in [("IPv4", "127.0.0.1"), ("IPv6", "::1")] {
+            sockets.push_str(&format!(
+                r#"<dict>
 <key>SockType</key><string>stream</string>
 <key>SockProtocol</key><string>TCP</string>
 <key>SockPassive</key><true/>
@@ -51,7 +51,8 @@ pub fn documents(machine: &Machine) -> Documents {
 <key>SockServiceName</key><integer>{port}</integer>
 </dict>
 "#
-        ));
+            ));
+        }
     }
     // Browser requests wait on this job for every byte, including reused
     // connections. TCP and Unix sockets don't trigger adaptive XPC boosts.
@@ -184,8 +185,10 @@ impl Jobs {
         Ok(jobs)
     }
 
-    pub fn check_port(&self, port: u16, owned: &[u16]) -> Result<bool> {
-        sockets::reserved(port, owned.contains(&port) && self.0.contains_key(EDGE_JOB))
+    pub fn check_port(&self, port: u16, owned: &[crate::machine::policy::Local]) -> Result<bool> {
+        let managed = self.0.contains_key(EDGE_JOB)
+            && owned.iter().any(|local| local.ports().any(|p| p == port));
+        sockets::reserved(port, managed)
     }
 
     pub fn pid(&self, label: &str) -> Option<i32> {
@@ -273,7 +276,7 @@ mod tests {
             edge_uid: 498,
             issuer_uid: 497,
             service_ids: ServiceIds::new(),
-            local: Local { port: 1443 },
+            local: Local::default(),
             backend: Backend::default(),
             lan: None,
             accounts: vec![],
@@ -284,8 +287,17 @@ mod tests {
     fn property_lists_have_explicit_roles_and_only_the_exact_loopback_pair() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut policy = machine();
-        for port in [443, 1443, 38436] {
-            policy.local.port = port;
+        for (port, dashboard_443) in [
+            (443, false),
+            (1443, false),
+            (38436, false),
+            (443, true),
+            (1443, true),
+        ] {
+            policy.local = Local {
+                port,
+                dashboard_443,
+            };
             for (path, data) in documents(&policy) {
                 let file = dir.path().join(Path::new(&path).file_name().unwrap());
                 fs::write(&file, data)?;
@@ -319,14 +331,16 @@ mod tests {
                 assert_eq!(plist["HardResourceLimits"]["Core"], 0);
                 assert_eq!(plist["Sockets"].as_object().unwrap().len(), 1);
                 let sockets = plist["Sockets"]["HTTPS"].as_array().unwrap();
-                assert_eq!(sockets.len(), 2);
-                for (entry, (family, addr)) in
-                    sockets.iter().zip([("IPv4", "127.0.0.1"), ("IPv6", "::1")])
-                {
+                assert_eq!(
+                    sockets.len(),
+                    if port != 443 && dashboard_443 { 4 } else { 2 }
+                );
+                for (index, entry) in sockets.iter().enumerate() {
+                    let (family, addr) = [("IPv4", "127.0.0.1"), ("IPv6", "::1")][index % 2];
                     assert_eq!(entry["SockNodeName"], addr);
                     assert_eq!(entry["SockFamily"], family);
                     assert_eq!(entry["SockProtocol"], "TCP");
-                    assert_eq!(entry["SockServiceName"], port);
+                    assert_eq!(entry["SockServiceName"], if index < 2 { port } else { 443 });
                     assert_eq!(entry["SockPassive"], true);
                     assert!(entry.get("Bonjour").is_none());
                 }

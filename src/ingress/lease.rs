@@ -24,6 +24,7 @@ pub struct Publication {
 }
 
 pub(super) struct Reservation {
+    pub shortcut: Option<Arc<super::shortcut::Shortcut>>,
     account: Uuid,
     listener: watch::Receiver<()>,
     slot: Mutex<Option<Route>>,
@@ -112,6 +113,10 @@ impl Reservation {
         Self {
             account,
             listener,
+            shortcut: match binding {
+                Binding::Shortcut(shortcut) => Some(shortcut.clone()),
+                _ => None,
+            },
             slot: Mutex::new(None),
             // Every private alias belongs to one local publication.
             // A replacement must explicitly request a new alias.

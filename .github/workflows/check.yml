@@ -43,6 +43,8 @@ jobs:
           node tests/fixtures/hmr/check-pairing.mjs target/debug/examples/native-ingress
           node tests/fixtures/hmr/check-issuer.mjs target/debug/examples/native-issuer 32641
           node tests/fixtures/hmr/check-dashboard.mjs
+          libtest=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.profile.test and .executable) | .executable')
+          node tests/fixtures/hmr/check-dashboard-alias.mjs "$libtest"
   native-private:
     # Exercise all shippable installer inputs together. No enrollment
     # keys, external devices, VM launcher or privileged services.

@@ -163,7 +163,7 @@ impl Directory {
 
     /// Sign outside the directory lock. Service active names before bookmarked
     /// ones. Limit the global rate and per-owner concurrency at the source.
-    pub async fn maintain(self: Arc<Self>) -> Result<()> {
+    pub async fn maintain(self: Arc<Self>, shortcut: Slot) -> Result<()> {
         let mut tick = interval(Duration::from_millis(125));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut retries = HashMap::<Uuid, Instant>::new();
@@ -194,22 +194,24 @@ impl Directory {
                     }
                 }
                 // Round-robin across owners even after a flood of cold names.
-                let mut select = |id: Uuid, entry: &Entry, force: bool| {
+                let mut select = |slot: &Slot, owner: Uuid, force: bool| {
+                    let id = slot.binding();
                     if next.len() >= 3
                         || inflight.len() >= 12
                         || inflight.contains_key(&id)
                         || retries.contains_key(&id)
-                        || inflight.values().filter(|o| **o == entry.owner).count() >= 2
-                        || (!force && !entry.slot.renewal_due())
+                        || inflight.values().filter(|o| **o == owner).count() >= 2
+                        || (!force && !slot.renewal_due())
                     {
                         return;
                     }
-                    inflight.insert(id, entry.owner);
-                    next.push(entry.slot.clone());
+                    inflight.insert(id, owner);
+                    next.push(slot.clone());
                 };
+                select(&shortcut, Uuid::nil(), false);
                 for id in &names.urgent {
                     if let Some(entry) = names.entries.get(id) {
-                        select(*id, entry, names.refresh.contains(id));
+                        select(&entry.slot, entry.owner, names.refresh.contains(id));
                     }
                 }
                 for _ in 0..names.order.len().min(256) {
@@ -217,7 +219,7 @@ impl Directory {
                         break;
                     };
                     if let Some(entry) = names.entries.get(&id) {
-                        select(id, entry, names.refresh.contains(&id));
+                        select(&entry.slot, entry.owner, names.refresh.contains(&id));
                         names.order.push_back(id);
                     }
                 }

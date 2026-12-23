@@ -6,7 +6,7 @@ pub mod boot;
 pub mod review;
 
 use super::{
-    activation::addresses,
+    activation::{self, addresses},
     command,
     files::{self, Documents, Links},
     identities::{EDGE, ISSUER},
@@ -42,15 +42,18 @@ pub const SWITCH: &str = "/var/lib/parcela/switching";
 pub const TMPFILES: &str = "/etc/tmpfiles.d/parcela.conf";
 
 pub fn units(machine: &Machine) -> Documents {
-    let port = machine.local.port;
+    let streams = machine
+        .local
+        .ports()
+        .flat_map(addresses)
+        .map(|addr| format!("ListenStream={addr}\n"))
+        .collect::<String>();
     let socket = format!(
         "[Unit]
 Description=Parcela loopback HTTPS
 
 [Socket]
-ListenStream=127.0.0.1:{port}
-ListenStream=[::1]:{port}
-BindIPv6Only=ipv6-only
+{streams}BindIPv6Only=ipv6-only
 ReusePort=no
 Service={EDGE_JOB}
 
@@ -459,16 +462,21 @@ impl Jobs {
         self.units.get(job).is_some_and(|unit| unit.active)
     }
 
-    pub fn check_port(&self, port: u16, owned: &[u16]) -> Result<bool> {
+    pub fn check_port(&self, port: u16, owned: &[Local]) -> Result<bool> {
         let pair = addresses(port);
-        let existing = owned.contains(&port)
-            && self.active(SOCKET)
-            && self.units[SOCKET].listen.len() == 2
-            && pair
-                .iter()
-                .all(|address| self.units[SOCKET].listen.contains(address));
+        let managed = self.units.get(SOCKET).is_some_and(|unit| {
+            owned.iter().any(|local| {
+                local.ports().any(|p| p == port)
+                    && unit.listen.len() == local.ports().count() * 2
+                    && local
+                        .ports()
+                        .flat_map(addresses)
+                        .all(|addr| unit.listen.contains(&addr))
+            })
+        });
+        let existing = managed && self.active(SOCKET);
         for (name, unit) in self.units.iter().filter(|(_, u)| u.active || u.enabled) {
-            if name == SOCKET && (existing || !unit.active && owned.contains(&port)) {
+            if name == SOCKET && managed {
                 continue;
             }
             for addr in &unit.listen {
@@ -550,7 +558,8 @@ pub fn wait_ready(machine: &Machine) -> Result<()> {
     while Instant::now() < deadline {
         if sockets_ready(machine) {
             let jobs = Jobs::load(true)?;
-            if jobs.ready(machine) && jobs.check_port(machine.local.port, &[machine.local.port])? {
+            if jobs.ready(machine) && activation::reserved(&jobs, machine.local, &[machine.local])?
+            {
                 match crate::machine::edge::confirm(machine) {
                     Ok(()) => return Ok(()),
                     Err(error) => confirmation = Some(error),
@@ -673,11 +682,11 @@ pub fn reserve(next: &Machine, jobs: &Jobs) -> Result<()> {
     }
     verify_unit_paths()?;
     control(&["daemon-reload"])?;
-    Jobs::load(true)?.check_port(next.local.port, &[next.local.port])?;
+    activation::reserved(&Jobs::load(true)?, next.local, &[next.local])?;
     control(&["start", SOCKET])?;
     ensure!(
-        Jobs::load(true)?.check_port(next.local.port, &[next.local.port])?,
-        "systemd did not reserve both listeners"
+        activation::reserved(&Jobs::load(true)?, next.local, &[next.local])?,
+        "systemd did not reserve every listener"
     );
     Ok(())
 }
@@ -736,7 +745,7 @@ pub fn rollback(next: &Machine, previous: Option<&Deployment>, backup: &Document
             control(&["start", SOCKET])?;
         }
         ensure!(
-            Jobs::load(true)?.check_port(previous.local.port, &[previous.local.port])?,
+            activation::reserved(&Jobs::load(true)?, previous.local, &[previous.local])?,
             "previous listener failed to return"
         );
         finish_switch(next)?;
@@ -835,6 +844,28 @@ mod tests {
             assert_eq!(tcp_listener(&row.replace(" 0A ", " 01 ")).unwrap(), None);
         }
         assert!(tcp_listener("0: 0:0").is_err());
+    }
+
+    #[test]
+    fn extra_dashboard_claim_is_loopback_only_and_never_duplicates_443() {
+        let mut machine = crate::machine::policy::tests::fixture();
+        machine.local.dashboard_443 = true;
+        let socket = format!("{UNITS}/{SOCKET}");
+        for (port, expected) in [
+            (
+                1443,
+                &["127.0.0.1:1443", "[::1]:1443", "127.0.0.1:443", "[::1]:443"][..],
+            ),
+            (443, &["127.0.0.1:443", "[::1]:443"][..]),
+        ] {
+            machine.local.port = port;
+            let docs = units(&machine);
+            let streams = docs[&socket]
+                .lines()
+                .filter_map(|line| line.strip_prefix("ListenStream="))
+                .collect::<Vec<_>>();
+            assert_eq!(streams, expected);
+        }
     }
 
     #[test]

@@ -143,6 +143,7 @@ Only the administrator runs these commands. See [Installation](/docs/installatio
 | `--account LOGIN` | Enroll a login. Repeat for another developer. Use `LOGIN=ALIAS` to select the account label. |
 | `--disable LOGIN`, `--reenroll LOGIN` | Withdraw an enrollment or replace a disabled one with a fresh identity. |
 | `--port PORT` | Use 443 or a port at or above 1024. The default is 1443. |
+| `--dashboard-443 true`, `--dashboard-443 false` | Add or remove the [dashboard shortcut](/docs/installation#dashboard-shortcut) on loopback TCP 443 while keeping the main HTTPS port. |
 | `--backend-first`, `--backend-last` | Set the inclusive range for application ports. |
 | `--streams`, `--max-runs`, `--max-names` | Bound concurrent requests, runs and name reservations for the selected accounts. |
 | `--policy FILE` | Read a protected policy from an absolute path. |

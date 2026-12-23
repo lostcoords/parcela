@@ -136,6 +136,12 @@ Use 10 lowercase Base32 characters for trusted apps (50 random bits) and 16 for 
 
 The illustrative estimate is `1 − exp(−n(n−1)/(2 × 2^bits))` with uniform independent IDs. It is a stress comparison, not observed incident frequency. Active duplicates are rejected regardless of length. Shorter suffixes trade historical collision probability for typing and readability. Human word pairs have the same limitation unless the vocabulary and word count supply enough combinations.
 
+### Local dashboard shortcut
+
+The edge reserves `parcela.localhost` only for navigation. A separate issuer signs this fixed name for the current installation ID. No workspace or account can claim it. Destination URLs come from live dashboard leases on the primary listener. The shortcut uses an explicit fragment in redirects so a browser cannot carry a login fragment across the redirect.
+
+Choose automatically only with one enabled enrollment. With several, ask for the account alias without publishing a directory. A host-only preference remembers the installation and enrollment. It grants no authority and cannot silently follow a recycled alias. A missing or expired lease never selects a different account. The shortcut offers no control API. The one-use link, Strict session cookie and all control operations stay on the account-specific origin.
+
 ### Minimum allocator under any policy
 
 1. Keep the immutable owner, workspace and service identities separate from the label and revision. Reject overlapping account zones. Reserve the dashboard, control site and preview wildcard first. Never grant project configuration the power to select a user's identity, suffix or listener.
@@ -174,7 +180,7 @@ flowchart TB
 
 ## Listener options
 
-**Decision for the design.** One native edge with a single persistent local HTTPS port, reserved even when all apps stop. Bind only exact addresses that the operator assigned. Start on loopback TCP 1443. An explicit machine setting can replace it with loopback TCP 443 for portless URLs. Always print the complete `https://` URL. Do not claim port 80, install redirects, take over existing proxy configuration or fall back to another port behind the operator's back.
+**Decision for the design.** One native edge with a persistent primary HTTPS port, reserved even when all apps stop. Bind only exact addresses that the operator assigned. Start on loopback TCP 1443. An explicit machine setting can replace it with loopback TCP 443 for portless URLs. Always print the complete `https://` URL. Do not claim port 80, install redirects, take over existing proxy configuration or fall back to another port behind the operator's back.
 
 A browser resolves [localhost names to loopback](https://www.rfc-editor.org/rfc/rfc6761.html#section-6.3). [HTTPS defaults to 443](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.2). A different hostname on the same socket cannot pick a different process. One listener must own that socket and perform name-based routing. See [Linux IP binding](https://man7.org/linux/man-pages/man7/ip.7.html), [IPv6 sockets](https://man7.org/linux/man-pages/man7/ipv6.7.html) and [Caddy's bind directive](https://caddyserver.com/docs/caddyfile/directives/bind).
 
@@ -222,6 +228,7 @@ The second diagram shows the proposed custom-domain setup for Tower. The embedde
 | --- | --- | --- |
 | Exact loopback `:1443` | Free of standard web-port assumptions. Leaves 80 and 443 available even for a proxy installed later. | Port appears in URLs and callback configuration. **Default.** |
 | Exact loopback `:443` | Clean HTTPS links, one machine listener for all enrolled users | Needs explicit platform socket allocation and exclusive use of that loopback port. Can prevent a later wildcard proxy from starting. **Supported when selected.** |
+| Extra loopback `:443` for `parcela.localhost` | A portless dashboard shortcut while apps keep their current port. | Operator opt-in with `--dashboard-443 true`. Require both extra sockets and a separate name registry. Never proxy requests to the main port. |
 | Automatically grab 443 when free, else choose another | Easy first launch | Different URLs by startup order, breakage after reboot, changed origins and unpredictable callback configuration. Rejected. |
 | Bind all interfaces or redirect 80/443 system-wide | Superficially convenient | Can intercept unrelated sites, break wildcard proxies and widen exposure. Rejected. |
 | Put an existing reverse proxy in front of local Parcela | Could share portless hostnames on a busy address | Requires someone to own TLS, exact host dispatch, WebSocket upgrades, revocation and isolation of admin traffic. L7 forwarding can mask the visitor. No general external proxy integration in the first release. |

@@ -86,12 +86,30 @@ pub struct Machine {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Local {
-    /// HTTPS on both 127.0.0.1 and ::1. Use 443 or an unprivileged port.
-    #[cfg_attr(test, schemars(extend("anyOf" = [{"const": 443}, {"minimum": 1024}], "maximum" = 65535)))]
     pub port: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashboard_443: bool,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        Self {
+            port: 1443,
+            dashboard_443: false,
+        }
+    }
+}
+
+impl Local {
+    pub fn extra_dashboard(self) -> bool {
+        self.dashboard_443 && self.port != 443
+    }
+
+    pub fn ports(self) -> impl Iterator<Item = u16> {
+        std::iter::once(self.port).chain(self.extra_dashboard().then_some(443))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -693,7 +711,7 @@ pub(super) mod tests {
             issuer_uid: 981,
             #[cfg(target_os = "macos")]
             service_ids: ServiceIds::new(),
-            local: Local { port: 1443 },
+            local: Local::default(),
             backend: Backend::default(),
             lan: None,
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]

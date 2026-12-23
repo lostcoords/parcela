@@ -34,6 +34,32 @@ fn plan(
 }
 
 #[test]
+fn dashboard_port_is_preserved_across_unrelated_operator_changes() -> Result<()> {
+    let (mut ids, roles) = fixture();
+    let (mut current, _) = plan(enroll(&["alice"]), roles, &mut ids, None)?;
+    let accounts = current.accounts.clone();
+    for (port, dashboard_443, expected) in [
+        (None, Some(true), vec![1443, 443]),
+        (Some(443), None, vec![443]),
+        (Some(32443), None, vec![32443, 443]),
+        (None, Some(false), vec![32443]),
+    ] {
+        let request = Install {
+            port,
+            dashboard_443,
+            ..Default::default()
+        };
+        let (next, proofs) = plan(request, roles, &mut ids, Some(&current))?;
+        assert!(proofs.is_empty());
+        assert_eq!(next.accounts, accounts);
+        assert_eq!(next.revision, current.revision + 1);
+        assert_eq!(next.local.ports().collect::<Vec<_>>(), expected);
+        current = next;
+    }
+    Ok(())
+}
+
+#[test]
 fn reconciliation_never_resets_proofs_or_changes_the_first_alias() {
     let (mut ids, roles) = fixture();
     let (one, proofs) = plan(enroll(&["alice=alice-local"]), roles, &mut ids, None).unwrap();

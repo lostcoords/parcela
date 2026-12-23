@@ -17,6 +17,7 @@ pub(crate) use lifetime::{Drain, elapsed};
 mod output;
 mod policy;
 mod quota;
+pub(crate) mod shortcut;
 #[cfg(feature = "private-ingress")]
 pub mod tailnet;
 
@@ -103,7 +104,23 @@ struct Limits {
     private_connections: Arc<Semaphore>,
 }
 
+impl Limits {
+    fn new(streams: usize) -> Self {
+        Self {
+            dashboard: Arc::default(),
+            streams: Arc::new(quota::Quota::new(streams)),
+            connections: Arc::new(Semaphore::new(96)),
+            // An unapproved visitor must never exhaust the local
+            // controls needed to deny requests or end a share.
+            control_connections: Arc::new(Semaphore::new(12)),
+            control_streams: Arc::new(quota::Quota::new(DASHBOARD_STREAMS)),
+            private_connections: Arc::new(Semaphore::new(32)),
+        }
+    }
+}
+
 enum Binding {
+    Shortcut(Arc<shortcut::Shortcut>),
     Loopback(Option<Access>),
     #[cfg(all(target_os = "linux", feature = "native-lan"))]
     Lan(lan::Target),
@@ -191,7 +208,10 @@ impl Registry {
         streams: usize,
         purpose: Option<Access>,
     ) -> Result<Claim> {
-        ensure!(policy::valid_name(hostname), "invalid local hostname");
+        ensure!(
+            hostname != shortcut::HOST && policy::valid_name(hostname),
+            "invalid local hostname"
+        );
         self.insert(hostname, account, id, streams, Binding::Loopback(purpose))
     }
 
@@ -208,6 +228,7 @@ impl Registry {
         let mut names = self.names.write().expect("route directory");
         let purpose = match &binding {
             Binding::Loopback(purpose) => *purpose,
+            Binding::Shortcut(_) => anyhow::bail!("installation-only dashboard shortcut"),
             #[cfg(all(target_os = "linux", feature = "native-lan"))]
             Binding::Lan(_) => anyhow::bail!("LAN aliases require a current local reservation"),
             #[cfg(feature = "private-ingress")]
@@ -226,18 +247,7 @@ impl Registry {
         let limits = names
             .accounts
             .entry(account)
-            .or_insert_with(|| {
-                Arc::new(Limits {
-                    dashboard: Arc::default(),
-                    streams: Arc::new(quota::Quota::new(streams)),
-                    connections: Arc::new(Semaphore::new(96)),
-                    // An unapproved visitor must never exhaust the local
-                    // controls needed to deny requests or end a share.
-                    control_connections: Arc::new(Semaphore::new(12)),
-                    control_streams: Arc::new(quota::Quota::new(DASHBOARD_STREAMS)),
-                    private_connections: Arc::new(Semaphore::new(32)),
-                })
-            })
+            .or_insert_with(|| Arc::new(Limits::new(streams)))
             .clone();
         ensure!(
             limits.streams.limit() == streams,
@@ -468,7 +478,7 @@ impl Edge {
             let name = hello.client_hello().server_name()?.to_ascii_lowercase();
             let entry = self.routes.entry(&name)?;
             let (name, peer, identity) = match (&entry.binding, source) {
-                (Binding::Loopback(_), Source::Loopback(ip)) => {
+                (Binding::Loopback(_) | Binding::Shortcut(_), Source::Loopback(ip)) => {
                     (policy::Sni::local(name)?, ip, ip.to_string())
                 }
                 #[cfg(feature = "private-ingress")]
@@ -489,8 +499,11 @@ impl Edge {
                 ))]
                 _ => return None,
             };
-            let control = matches!(entry.binding, Binding::Loopback(Some(Access::Dashboard)));
-            let private = !matches!(entry.binding, Binding::Loopback(_));
+            let control = matches!(
+                entry.binding,
+                Binding::Loopback(Some(Access::Dashboard)) | Binding::Shortcut(_)
+            );
+            let private = !matches!(entry.binding, Binding::Loopback(_) | Binding::Shortcut(_));
             let connections = if control {
                 &entry.limits.control_connections
             } else if private {

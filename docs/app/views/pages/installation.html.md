@@ -40,6 +40,19 @@ The plan lists both exact loopback sockets, the accounts and the service files. 
 
 The installer places the executable in `/opt/parcela/bin` and links it from `/usr/local/bin`. It starts the HTTPS socket and two services under separate identities. The issuer signs local certificates. The edge accepts browser requests.
 
+## Dashboard shortcut
+
+The shortcut uses the same HTTPS port as your projects. To add `https://parcela.localhost` while keeping apps and account dashboards on 1443, review the plan and then apply it as administrator.
+
+```sh
+/opt/parcela/staging/parcela install --dashboard-443 true --plan
+/opt/parcela/staging/parcela install --dashboard-443 true
+```
+
+Both loopback addresses must be available on TCP 443. Leave an existing listener in place if the plan reports a conflict. The extra sockets serve only the shortcut. If your main port is already 443 you need no extra sockets.
+
+Omitting the option keeps the current setting. Use `--dashboard-443 false` to release just the extra pair. A policy file can set `local.dashboard_443` to `true` or `false`. Read [how the shortcut selects your account](/docs/dashboard#reopen-the-local-dashboard).
+
 ## Check both logins
 
 Record the CA fingerprint from the installation result. Ask each developer to sign in again and run the following commands.

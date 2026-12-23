@@ -75,7 +75,7 @@ pub struct Install {
     /// key from protected root stdin once. Use --policy separately for access.
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     #[arg(long, conflicts_with_all = [
-        "policy", "account", "disable", "reenroll", "port", "backend_first",
+        "policy", "account", "disable", "reenroll", "port", "dashboard_443", "backend_first",
         "backend_last", "streams", "max_runs", "max_names", "rotate_intermediate"
     ])]
     enroll_tailnet: bool,
@@ -91,6 +91,10 @@ pub struct Install {
     /// Exact loopback HTTPS on both address families (443 or >=1024).
     #[arg(long)]
     port: Option<u16>,
+    /// Also reserve loopback TCP 443 for https://parcela.localhost.
+    /// Set false to release the extra sockets. The main HTTPS port stays unchanged.
+    #[arg(long = "dashboard-443", action = clap::ArgAction::Set)]
+    dashboard_443: Option<bool>,
     /// First port available for supervised backends, inclusive.
     #[arg(long)]
     backend_first: Option<u16>,
@@ -173,7 +177,7 @@ pub fn uninstall(opts: Uninstall, on_change: impl FnOnce(&Value) -> Result<()>) 
 
 /// Only the machine socket manager can supply listeners. Never bind a
 /// substitute port when activation fails or coverage is incomplete.
-pub fn listeners(machine: &Machine) -> Result<[TcpListener; 2]> {
+pub fn listeners(machine: &Machine) -> Result<Vec<TcpListener>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return activation::listeners(machine);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

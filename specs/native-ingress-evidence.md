@@ -21,6 +21,36 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Dashboard shortcut on 2026-12-23
+
+Native.9, protocol 12. These are partial results.
+
+- **B1, B3.** The new Chromium fixture exercised two isolated HTTPS listeners
+  on Apple silicon. It followed the single-account redirect and selected an
+  account with a second enrollment offline. It checked the saved preference
+  on both ports, a fresh signed-out browser, the authenticated return visit,
+  fragment replacement and a separate confirmation for links from another
+  site. Account selection initially failed in Chromium. The picker now sends
+  same-origin referrers for its own form and completes the submission before
+  navigating to the dashboard. The shortcut received no dashboard session.
+- **B5, N2, N5.** On macOS, `scripts/check` passed with 356 library tests
+  passing and 12 ignored. One Python case was skipped. `scripts/check-native`
+  passed the forwarding, cancellation and withdrawal checks.
+- **N3, N8, N11.** The extra listener rejected application and account
+  dashboard SNI. The Mac listener and read-only trust suites passed, as did
+  the separate four-socket activation test. Linux arm64 passed 42 targeted
+  checks and a separate kernel descriptor handoff. The default Linux
+  x86-64 target passed cross-compiled Clippy. These checks do not cover
+  the full Linux x86-64 private build, installation VMs or two real OS logins.
+
+To repeat the local browser check with Playwright and Chromium installed
+under `tests/fixtures/hmr`, run as an ordinary developer in the repository.
+
+```sh
+libtest=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.profile.test and .executable) | .executable')
+node tests/fixtures/hmr/check-dashboard-alias.mjs "$libtest"
+```
+
 ## Local dashboard update on 2026-12-23
 
 Apple silicon, native.8, protocol 12. These are partial results for one Mac.

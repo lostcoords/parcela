@@ -4,6 +4,14 @@ Run `parcela ui` on the computer running your app. For a local browser, choose `
 
 A one-use `.localhost` link works only on the server. To sign in from your Mac, [use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
 
+## Reopen the local dashboard
+
+Bookmark `https://parcela.localhost` if the [portless shortcut](/docs/installation#dashboard-shortcut) is enabled. With the default installation use `https://parcela.localhost:1443`. If your administrator chose another HTTPS port, use that port.
+
+On a single-account installation, the shortcut takes you to your dashboard. With several accounts, enter the alias shown by `parcela doctor`. This browser remembers your choice. Append `/choose` to the shortcut to switch accounts.
+
+The address changes to your account's own dashboard. The bookmark contains no sign-in credentials. If your session has expired or your user service is offline, run `parcela ui` again.
+
 ## Find your checkout
 
 In **Projects**, choose a project to see its checkouts. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. The service count beside a running checkout takes you straight to its services.
