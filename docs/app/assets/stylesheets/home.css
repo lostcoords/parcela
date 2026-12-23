@@ -692,7 +692,7 @@
 
 .device-base {
   box-sizing: border-box;
-  width: 114%;
+  width: calc(100% * var(--laptop-base));
   height: 10px;
   border: 1px solid var(--border);
   border-radius: 2px 2px 12px 12px;
@@ -745,6 +745,8 @@
 
 /* Sharing */
 .net {
+  /* Leave room for the base on both sides of each laptop. */
+  --laptop-base: 1.14;
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -791,11 +793,11 @@
 
 .net .screen {
   position: relative;
-  width: min(400px, 100%);
+  width: min(400px, 100% / var(--laptop-base));
 }
 
 .net .local .screen {
-  width: min(520px, 100%);
+  width: min(520px, 100% / var(--laptop-base));
 }
 
 .net .phone .screen {
