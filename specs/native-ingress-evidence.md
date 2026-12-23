@@ -21,6 +21,27 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Local dashboard update on 2026-12-23
+
+Apple silicon, native.8, protocol 12. These are partial results for one Mac.
+
+- **B1, B3, B9.** The local and paired dashboard fixtures passed in headless
+  Chromium and Brave. The address and Open action share one link in Projects,
+  Services and Browser access. The fixtures checked pointer actionability,
+  pending routes, host-only addresses, expired grants and stale run IDs.
+  They used intercepted requests. No live private network was involved.
+  After Brave exited, its crash reporter held the fixture's output pipe open.
+  Stopping that orphan let the test runner finish.
+- **B5, N2, N5.** `scripts/check` passed with 351 library tests passing,
+  12 ignored, and one Python case skipped. `scripts/check-native` passed
+  the 100-cycle forwarding fixture, 27 HTTP cases and grant withdrawal.
+- **N8, N11.** A local upgrade from native.7 kept the enrollment, trust
+  fingerprint and listener port. The installed CLI, user service, edge and
+  issuer reported native.8. The existing dashboard bookmark served the
+  exact JavaScript and CSS from the build over verified HTTPS. The restarted
+  application returned HTTP 200 at its original address. This did not cover
+  interrupted installation, a second login or Linux.
+
 ## Single runtime verification on 2026-12-21
 
 Linux x86-64, built from source. These checks cover the change that removes the

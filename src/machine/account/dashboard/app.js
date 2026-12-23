@@ -578,6 +578,21 @@
       Number.isSafeInteger(service.pid) && service.pid > 0;
   }
 
+  function appLink(href, key, action, url) {
+    const link = element('a', url ? 'address-link' : 'url');
+    link.title = link.href = href;
+    link.dataset.key = key;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    if (url) {
+      link.setAttribute('aria-label', action);
+      link.append(url, element('span', 'url', action, icon('open')));
+    } else {
+      link.append(text(action), icon('open'));
+    }
+    return link;
+  }
+
   function urlLabel(ws, endpoint, full = false) {
     if (!endpoint) return text('No URL', 'muted');
     const href = address(ws, endpoint);
@@ -588,19 +603,16 @@
       host.title = title + ' opens only on the host';
       return full ? code(title) : host;
     }
-    const value = text(title.replace('https://', ''));
-    if (!href) return full ? code(title) : text(value, 'url muted');
-    const link = element('a', 'url', full ? 'Open' : value, icon('open'));
-    link.title = link.href = href;
-    link.dataset.key = 'open-' + endpoint.hostname;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
+    if (!href) return full ? code(title) : text('No live URL', 'muted');
+    const key = 'open-' + endpoint.hostname;
     if (!full) {
+      const link = appLink(href, key, href.replace('https://', ''));
       link.setAttribute('aria-label', 'Open ' + href + ' in a new tab');
       return link;
     }
 
     const url = code(href);
+    const link = appLink(href, key, 'Open', url);
     url.id = 'local-' + endpoint.hostname;
     const copy = button('Copy URL', async event => {
       if (!event.currentTarget.isConnected) return;
@@ -613,7 +625,7 @@
     }, { key: 'copy-' + endpoint.hostname });
     link.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
-    return div('local-url', url, div('urls', link, copy));
+    return div('local-url', link, copy);
   }
 
   function checkoutType(ws) {
@@ -1059,7 +1071,7 @@
     row.append(local);
     if (share) {
       const shared = div('address', div('audience', text(networkName(share)), badge(shareState(share))),
-        div('local-url', code(clean(share.url)), sharedApp(ws, share)));
+        sharedApp(ws, share, true) || code(clean(share.url)));
       row.append(shared);
     }
     const controls = shareButton(ws, ep);
@@ -1180,10 +1192,10 @@
     return controls.childElementCount ? controls : null;
   }
 
-  function grantFields(share) {
+  function grantFields(share, link) {
     return fields({
       Service: code(clean(share.service)), Audience: audience(share),
-      Address: code(clean(share.url)), 'Access ends': expiry(share.expires_at),
+      Address: link || code(clean(share.url)), 'Access ends': expiry(share.expires_at),
       ...(share.certificate ? { 'App certificate expires': expiry(share.certificate.expires_at) } : {})
     });
   }
@@ -1261,7 +1273,7 @@
 
   // Only the current published origin can become a link. LAN names
   // depend on a local network and a separate trust decision.
-  function sharedApp(ws, share) {
+  function sharedApp(ws, share, full = false) {
     if (!ws.ready || share.run !== ws.run || share.audience !== 'tailnet' ||
         share.state !== 'published' || !Number.isSafeInteger(share.expires_at) ||
         share.expires_at * 1000 <= Date.now()) return null;
@@ -1272,9 +1284,7 @@
     if (url.protocol !== 'https:' || url.port || url.origin !== share.url ||
         url.hostname === location.hostname || /\.(localhost|local)$/.test(url.hostname) ||
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
-    const link = element('a', 'url', text('Open shared app'), icon('open'));
-    link.href = link.title = url.origin;
-    link.dataset.key = 'open-shared-' + share.id;
+    const link = appLink(url.origin, 'open-shared-' + share.id, 'Open shared app', full ? code(url.origin) : null);
     link.setAttribute('aria-description', clean(ws.name) + ' · ' + clean(share.service) + ' · ' + url.origin);
     link.dataset.expires = share.expires_at * 1000;
     link.addEventListener('click', event => {
@@ -1283,8 +1293,6 @@
         renderContent();
       }
     });
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
     return link;
   }
 
@@ -1321,14 +1329,15 @@
   }
 
   function grantCard(ws, share) {
+    const status = shareState(share);
+    const link = sharedApp(ws, share, true);
     const card = section(clean(ws.name) + ' · ' + clean(share.service),
-      div('actions', badge(shareState(share)), text(clean(ws.project), 'muted')), grantFields(share));
-    if (shareState(share) === 'published') {
+      div('actions', badge(status), text(clean(ws.project), 'muted')), grantFields(share, link));
+    if (status === 'published') {
       if (renewalPending(share)) {
         card.append(div('warning', icon('issues'), div('', element('strong', '', 'Certificate renewal pending'), note(shareAdvice(share)))));
       }
-      const link = sharedApp(ws, share);
-      if (link) card.append(link, note('This browser needs separate approval to open the app.'));
+      if (link) card.append(note('This browser needs separate approval to open the app.'));
       card.append(note('Send the address privately. The edge sees app responses. Ask the visitor to confirm the page works in their browser.'));
       if (share.audience === 'lan' && state.health.trust_fingerprint) {
         card.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),

@@ -389,6 +389,8 @@ try {
   const serviceRows = page.locator('.service');
   assert.equal(await serviceRows.count(), 6);
   assert.equal(await env('job-retries').count(), 0);
+  const serviceURL = workspaces[0].endpoints[0].url;
+  await serviceRows.locator('a[href="' + serviceURL + '"]').getByText(serviceURL, { exact: true }).click({ trial: true });
   assert.equal(await by('Restart').count(), 2);
   await page.keyboard.press('/');
   const serviceSearch = page.getByRole('searchbox');
@@ -420,6 +422,7 @@ try {
   await serviceRows.getByText('Pending', { exact: true }).waitFor();
   await serviceRows.getByText(workspaces[2].endpoints[0].url, { exact: true }).waitFor();
   assert.equal(await serviceRows.getByRole('button').count(), 0);
+  assert.equal(await serviceRows.getByRole('link').count(), 0);
   workspaces[2].services = starting;
   await click('Refresh');
   await by('View web logs', env('api')).waitFor();
@@ -528,7 +531,7 @@ try {
   const openLocal = page.getByRole('link', { name: 'Open', exact: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
-  await env('storefront').getByText(web.url, { exact: true }).waitFor();
+  await openLocal.getByText(web.url, { exact: true }).click({ trial: true });
   assert.equal(await openLocal.getAttribute('href'), web.url);
   assert.equal(await openLocal.getAttribute('rel'), 'noopener noreferrer');
   assert.deepEqual(await copied(), []);
@@ -1827,7 +1830,7 @@ try {
   await env('storefront').locator('.disclosure').click();
   assert.equal(await open.count(), 1);
   await env('storefront').getByText('Tailscale', { exact: true }).waitFor();
-  await env('storefront').getByText(url, { exact: true }).waitFor();
+  await open.getByText(url, { exact: true }).click({ trial: true });
   await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
   assert.equal(await page.evaluate(until => {
     const clock = Date.now;
@@ -1846,7 +1849,7 @@ try {
   await click('Refresh');
   await click('Manage access');
   await page.getByText('HTTP 200', { exact: true }).waitFor();
-  await open.waitFor();
+  await open.getByText(url, { exact: true }).click({ trial: true });
   assert.equal(await copy.count(), 0);
   assert.deepEqual(await copied(), []);
   assert.equal(await open.getAttribute('href'), url);

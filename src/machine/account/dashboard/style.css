@@ -313,12 +313,14 @@ article.expanded .row { box-shadow: inset 3px 0 var(--accent) }
 .url .count, .urls > .count { flex: none }
 .row a.url { gap: 7px; font-weight: 500; min-height: 28px }
 .row a.url .glyph-open { background: var(--active); width: 21px; height: 21px; padding: 3px; border-radius: 6px }
-.local-url { flex-wrap: wrap; gap: 6px 12px }
-.local-url .url {
+.address-link { display: flex; align-items: center; min-width: 0; gap: 6px 12px; flex-wrap: wrap; flex: auto }
+.address-link code { color: inherit; flex: auto; min-width: 0 }
+.address-link .url {
+  flex: none;
   font: inherit; font-size: 12px; font-weight: 600; min-height: 30px;
   color: var(--accent); background: var(--active); border-radius: 7px; padding: 4px 9px;
 }
-.local-url .urls { flex: none }
+.local-url button { flex: none }
 a { color: var(--accent); text-decoration: none }
 a:hover { text-decoration: underline; text-underline-offset: 3px }
 .details {
@@ -351,8 +353,6 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .local-timings p { font-size: 12px; margin: 7px 0 0; max-width: 550px }
 .address { display: grid; grid-template-columns: minmax(162px, auto) minmax(0, 1fr); gap: 6px 14px; align-items: center }
 .audience { font-weight: 550 }
-.address .local-url { justify-content: space-between }
-.address .local-url code { flex: 1 1 auto }
 .reserved { gap: 4px; padding-block: 0; color: var(--secondary) }
 .terminal .ports { margin-block: 6px 14px }
 dl { display: grid; grid-template-columns: minmax(94px, .36fr) 1fr; gap: 10px 16px; font-size: 13px }
@@ -541,7 +541,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   .project-head h2 { font-size: 15px }
   .project-head .count { margin-left: auto }
   .checkout-tools button { flex: 1 0 auto; max-width: 100% }
-  .row > .actions button, .project-head .actions button, .checkout-tools button, .service button, .local-url .url { min-height: 36px }
+  .row > .actions button, .project-head .actions button, .checkout-tools button, .service button, .address-link .url { min-height: 36px }
   .filters button { font-size: 12px; padding: 4px 5px; gap: 4px }
   .filters:has([data-key=filter-shared]) button { padding-inline: 3px }
   .filters .count { font-size: 11px; padding: 2px 5px; min-width: 18px }
