@@ -6,9 +6,11 @@ A one-use `.localhost` link works only on the server. To sign in from your Mac, 
 
 ## Find your checkout
 
-In **Projects**, choose a name to see every checkout registered for that project. Each checkout lists its services. A web service shows its local URL and, if you shared it, its LAN or Tailscale address. A worker without an HTTP server has no URL.
+In **Projects**, choose a project to see its checkouts. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. The service count beside a running checkout takes you straight to its services.
 
-Press `/` to search. Try a directory, service name or port. If you have a URL, paste the hostname to find the checkout that owns it. You can also search by workspace or run ID.
+**Services** lists active runs across projects. Press `/` and enter a service name, process ID or port. Choose the checkout name above a result to see the full checkout. Choose **Services** in the heading to return to the filtered list.
+
+A web service shows its local URL and, if you shared it, its LAN or Tailscale address. A worker without an HTTP server has no URL. To find a stopped checkout or an inactive address, search **Projects** by directory, hostname, workspace ID or run ID. Press `Esc` in the search box to clear the text.
 
 **Ready** means the app checks passed and the local HTTP routes are live. If one server fails, another in the same checkout can still have a working link. Check the path before using **Stop**.
 

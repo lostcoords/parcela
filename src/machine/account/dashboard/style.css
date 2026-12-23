@@ -1,9 +1,9 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#fbfcfb, #101413);
+  --bg: light-dark(#f6f8f7, #101413);
   --surface: light-dark(#fff, #191e1d);
   --soft: light-dark(#f2f5f4, #242b29);
-  --sidebar: light-dark(#f1f4f2, #141917);
+  --sidebar: light-dark(#fefffe, #141917);
   --line: light-dark(#dfe5e2, #303835);
   --border: light-dark(#ced6d2, #45504c);
   --ink: light-dark(#192624, #f1f5f3);
@@ -18,7 +18,7 @@
   --radius: 11px;
   --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Liberation Mono", monospace;
   --rail: 236px;
-  --row: 70px;
+  --row: 74px;
   --gap: 16px;
   font: 14px/1.5 system-ui, sans-serif;
   color: var(--ink);
@@ -76,7 +76,7 @@ button.primary:hover { background: var(--ac-hover) }
 button.danger { color: var(--danger) }
 button.destructive { background: var(--danger); color: var(--surface); border-color: transparent }
 button.destructive:hover { filter: brightness(.93) }
-button[aria-label]:not(.edge, .service-logs, #shortcuts button) { width: 35px; padding-inline: 0 }
+button.icon-only, #close { width: 35px; padding-inline: 0 }
 .quiet, .edge, nav button, #close, .filters button, .options button {
   box-shadow: none;
   background: none;
@@ -136,7 +136,7 @@ aside {
 header { display: flex; align-items: center; gap: 9px; padding: 25px 10px 24px }
 header strong { font-size: 21px; font-weight: 680; letter-spacing: -.045em }
 #menu { display: none; margin-left: auto }
-#sidebar { display: flex; flex-direction: column; flex: 1; overflow: auto; margin-inline: -5px; padding-inline: 5px }
+#sidebar { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; margin-inline: -5px; padding-inline: 5px }
 nav, #shortcuts { display: grid; gap: 3px; grid-template-columns: minmax(0, 1fr) }
 nav button, #shortcuts button {
   justify-content: start; gap: 11px;
@@ -144,14 +144,21 @@ nav button, #shortcuts button {
 }
 nav button:hover, #shortcuts button:hover, .edge:hover { background: color-mix(in srgb, var(--muted) 9%, transparent) }
 nav .icon { width: 18px; height: 18px }
-nav [aria-current], nav [aria-current]:hover, #shortcuts button[aria-current] {
+nav [aria-current], nav [aria-current]:hover {
+  background: var(--accent); color: var(--surface); font-weight: 610;
+}
+nav [aria-current] .count { background: var(--surface); color: var(--danger) }
+#shortcuts button[aria-current] {
   background: var(--active); color: var(--accent); font-weight: 620;
 }
 nav button .count { margin-left: auto; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent) }
-#shortcuts { padding-block: 20px; margin-top: 18px; border-top: 1px solid var(--line) }
-#shortcuts h2 { font-size: 12px; font-weight: 550; letter-spacing: 0; padding: 0 12px 6px; color: var(--muted) }
-#shortcuts button { padding: 5px 10px; gap: 9px; font-size: 13px; min-height: 34px }
-#shortcuts .mark { width: 21px; height: 21px; border-radius: 6px }
+#shortcuts { align-content: start; padding-block: 18px; margin-top: 18px; border-top: 1px solid var(--line) }
+@media (min-width: 941px) {
+  #shortcuts { overflow-y: auto; min-height: 110px; overscroll-behavior: contain }
+}
+#shortcuts h2 { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .065em; padding: 0 12px 6px; color: var(--muted) }
+#shortcuts button { padding: 6px 10px; gap: 10px; font-size: 13.5px; min-height: 38px }
+#shortcuts .mark { width: 24px; height: 24px; border-radius: 6px }
 #shortcuts .icon { width: 14px; height: 14px }
 .shortcut-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #shortcuts .count { margin-left: auto; background: transparent; padding: 0; min-width: 12px }
@@ -175,12 +182,14 @@ main {
   display: flex; align-items: center; gap: 9px;
 }
 .page-title, #toolbar { justify-content: space-between; flex-wrap: wrap; gap: 14px }
-.page-title { margin-bottom: 24px }
+.page-title { margin-bottom: 20px }
 .title-group { display: flex; align-items: center; min-width: 0; gap: 12px }
 #summary:not(:empty) { border-left: 1px solid var(--border); padding-left: 12px; flex: none }
 #actions .primary { padding-inline: 15px }
-#toolbar:not(:empty) { margin-bottom: 21px; gap: 12px }
-#toolbar .search { flex: 1 1 210px; max-width: 385px }
+#toolbar:not(:empty) { margin-bottom: 18px; gap: 12px }
+#toolbar .filters { background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 3px }
+#toolbar .filters button { min-height: 31px; padding-block: 4px; border-radius: 7px }
+#toolbar .search { flex: 1 1 245px; max-width: 360px }
 .actions, .ports, .options { flex-wrap: wrap }
 .filters, .options { gap: 3px; flex-wrap: wrap }
 .filters button { padding-block: 6px }
@@ -225,6 +234,32 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 }
 .project-head .actions { gap: 6px }
 .project-head h2 { font-size: 16px }
+.switcher {
+  flex: 1 0 100%;
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  font-size: 13px; font-weight: 550; color: var(--secondary);
+}
+.switcher select {
+  width: min(100%, 480px); border-color: var(--border); text-overflow: ellipsis; cursor: pointer;
+}
+.service-group {
+  display: flex; align-items: center; gap: 12px; padding: 14px var(--gap);
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: color-mix(in srgb, var(--soft) 60%, transparent);
+}
+.service-group h2 { font-size: 16px; min-width: 0 }
+.service-group .project-link { min-height: 22px; gap: 7px; max-width: 100% }
+.checkout-status > *, .service-group .stack > * { white-space: normal; overflow: visible }
+.service-group .badge { margin-left: auto; flex: none; max-width: 34% }
+.service-checkout .services { border: none; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius) }
+.service-label { display: flex; align-items: center; gap: 8px; margin: 0 }
+.service-pid { font: 12px var(--mono); color: var(--muted) }
+.service-jump {
+  display: inline-flex; gap: 5px; justify-self: start; padding: 1px 3px; min-height: 24px;
+  color: var(--muted); font-size: 12px; font-weight: 500;
+}
+.service-jump:hover { color: var(--accent); background: var(--active) }
+.service-jump .icon { width: 14px; height: 14px }
 .project-head .count { background: var(--surface); border: 1px solid var(--line); font-weight: 500; flex: none }
 .project-link {
   border: none; background: none; box-shadow: none; gap: 4px;
@@ -246,10 +281,10 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .compact .project-head { padding-block: 6px }
 .compact .disclosure { padding-block: 2px }
 .checkout-title .stack > * { white-space: pre-wrap; overflow: visible }
-article:not(:first-child) { border-top: 1px solid var(--line) }
-article:last-child { border-radius: 0 0 var(--radius) var(--radius) }
-article:only-child { border-radius: var(--radius) }
-article:hover { background: color-mix(in srgb, var(--soft) 36%, transparent) }
+.table > article:not(:first-child) { border-top: 1px solid var(--line) }
+.table > article:last-child { border-radius: 0 0 var(--radius) var(--radius) }
+.table > article:only-child { border-radius: var(--radius) }
+.table > article:hover { background: color-mix(in srgb, var(--soft) 36%, transparent) }
 article.expanded { background: color-mix(in srgb, var(--soft) 32%, transparent) }
 article.expanded .row { box-shadow: inset 3px 0 var(--accent) }
 .row > .actions { gap: 6px; justify-content: end }
@@ -276,7 +311,7 @@ article.expanded .row { box-shadow: inset 3px 0 var(--accent) }
 .url { min-width: 0; width: fit-content; max-width: 100%; gap: 3px }
 .row .url { line-height: 1.45; text-wrap: balance }
 .url .count, .urls > .count { flex: none }
-.row a.url { gap: 7px; font-weight: 550; min-height: 28px }
+.row a.url { gap: 7px; font-weight: 500; min-height: 28px }
 .row a.url .glyph-open { background: var(--active); width: 21px; height: 21px; padding: 3px; border-radius: 6px }
 .local-url { flex-wrap: wrap; gap: 6px 12px }
 .local-url .url {
@@ -291,7 +326,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
   padding: 4px var(--gap) 18px;
   font-size: 13px;
 }
-.checkout-tools { gap: 6px }
+.checkout-tools { gap: 6px; padding-top: 2px }
 .checkout-tools .danger { margin-left: auto }
 .warning .actions { margin-top: 5px }
 .services { border: 1px solid var(--line); background: var(--surface); border-radius: 10px }
@@ -455,13 +490,17 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
 @media (min-width: 736px) and (max-width: 1180px) {
   .checkout { grid-template-columns: minmax(0, 1fr) 130px 156px }
   .checkout > :nth-child(3) { grid-area: 2 / 1; padding-left: 23px }
-  .checkout > .badge, .checkout > .stack { grid-area: 1 / 2 / 3 }
+  .checkout-status { grid-area: 1 / 2 / 3 }
   .checkout > .actions { grid-area: 1 / 3 / 3 }
 }
 @media (max-width: 735px) {
   .page-title { margin-bottom: 18px }
   #toolbar:not(:empty) { flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 16px }
-  #toolbar .search { flex: auto; max-width: none }
+  #toolbar .search { flex: auto; max-width: none; order: -1 }
+  .switcher { flex: auto; flex-wrap: wrap }
+  .switcher select { width: 100% }
+  .service-group { gap: 8px }
+  .service-group .project-link { flex-wrap: wrap; justify-content: start }
   #summary { display: none }
   .search { width: 100%; padding: 8px 10px }
   .search kbd { display: none }
@@ -480,8 +519,7 @@ footer { justify-content: end; border-top: 1px solid var(--line) }
   .row > .actions button:last-child:not(.quiet) { min-width: 0 }
   .checkout > :first-child, .checkout > :nth-child(3) { grid-column: 1 / -1 }
   .checkout > :nth-child(3) { grid-row: 2 }
-  .checkout > .badge { justify-self: start }
-  .checkout > .stack { display: flex; flex-wrap: wrap }
+  .checkout-status { justify-self: start; display: flex; flex-wrap: wrap }
   .disclosure { gap: 7px }
   .stack .path { font-size: 11px }
   .details { padding: 5px var(--gap) 16px }

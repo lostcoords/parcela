@@ -11,6 +11,7 @@
   const $ = selector => document.querySelector(selector);
   const views = {
     projects: 'Projects',
+    services: 'Services',
     pulls: 'Pull requests',
     access: 'Browser access',
     issues: 'Issues',
@@ -19,6 +20,7 @@
   const paths = {
     projects: 'M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18',
 
+    services: 'M5 3h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM5 13h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2ZM7 7h.5M7 17h.5',
     access: 'M3 17V5q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM3 8h18M7 5.5h.2M10 5.5h.2M10 14l2 2 4-5',
     pulls: 'M5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5v8M5 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5V9q0-3-3-3h-3m3-3-3 3 3 3',
     issues: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 7v6M12 17h.01',
@@ -50,6 +52,7 @@
   let filter = 'all';
   let project = null;
   let expanded = null;
+  let openPanels = new Set();
   let polling = null;
   let reservations = null;
   let nextExpiry = Infinity;
@@ -89,6 +92,7 @@
     const node = element('button', classes, glyph && icon(glyph), only ? null : title);
     node.type = 'button';
     if (only) {
+      node.classList.add('icon-only');
       node.setAttribute('aria-label', title);
       node.title = title;
     }
@@ -236,7 +240,7 @@
       else if (network.hidden) {
         network.replaceChildren(icon('issues'), 'Connection interrupted. Showing the last received state.');
         network.hidden = false;
-        if (['projects', 'access'].includes(view)) renderContent();
+        if (['projects', 'services', 'access'].includes(view)) renderContent();
       }
     } finally {
       if (polling === request) polling = null;
@@ -319,7 +323,7 @@
     issues.hidden = !total;
     const shortcuts = $('#shortcuts');
     const focused = shortcuts.querySelector(':focus')?.dataset.project;
-    shortcuts.replaceChildren(element('h2', '', 'Jump to project'));
+    shortcuts.replaceChildren(element('h2', '', 'Your projects'));
     for (const [id, items] of byProject(state.workspaces)) {
       const name = clean(id);
       const link = button('', () => navigate('projects', id), { classes: 'quiet' });
@@ -356,7 +360,11 @@
     $('#sidebar').classList.toggle('open', open);
   }
 
-  function navigate(next, projectId = null, open = null) {
+  function navigate(next, projectId = null, open = null, restore = null) {
+    // Keep searches and checkout paths out of the URL and browser storage.
+    const from = projectId && !project && $('#search') ? {
+      view, filter, search: $('#search').value, scroll: window.scrollY, focus: document.activeElement?.dataset.key
+    } : null;
     menu(false);
     view = next;
     reservations = null;
@@ -365,17 +373,18 @@
     expanded = open;
     markCurrentProject();
     $('#summary').textContent = '';
-    query = '';
-    filter = 'all';
+    query = restore?.search.trim().toLowerCase() || '';
+    filter = restore?.filter || 'all';
     for (const item of $('nav').children) {
-      if (item.id === 'nav-' + view) item.setAttribute('aria-current', 'page');
+      if (!project && item.id === 'nav-' + view) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     }
     document.title = (project ? clean(project) : views[view]) + ' · Parcela';
     const heading = $('#heading');
     heading.textContent = views[view];
     if (project) {
-      const back = button('Projects', () => navigate('projects'), { classes: 'quiet breadcrumb' });
+      const list = from?.view || 'projects';
+      const back = button(views[list], () => navigate(list, null, null, from), { classes: 'quiet breadcrumb' });
       heading.replaceChildren(back, icon('expand'), text(clean(project)));
     }
     const actions = $('#actions');
@@ -385,26 +394,31 @@
     }
     const toolbar = $('#toolbar');
     toolbar.replaceChildren();
-    if (view === 'projects') {
+    if (view === 'projects' || view === 'services') {
       const search = element('input');
       search.id = 'search';
       search.type = 'search';
-      search.placeholder = 'Find a checkout or URL';
+      search.value = restore?.search || '';
+      search.placeholder = view === 'services' ? 'Find a service, checkout or port' : 'Find a checkout or URL';
       search.autocomplete = 'off';
       search.setAttribute('aria-label', search.placeholder);
       search.setAttribute('aria-keyshortcuts', '/');
       search.addEventListener('input', () => {
         query = search.value.trim().toLowerCase();
+        if (project) expanded = null;
         renderContent();
       });
       const filters = div('filters');
       filters.id = 'filters';
       const searchBox = element('label', 'search', icon('search'), search, element('kbd', '', '/'));
-      toolbar.append(searchBox, filters);
+      filters.setAttribute('role', 'group');
+      filters.setAttribute('aria-label', 'Filter by status');
+      toolbar.append(filters, searchBox);
+      if (project) toolbar.append(checkoutSwitcher());
     }
     renderContent();
-    $('#heading').focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    focusItem(restore?.focus);
+    window.scrollTo(0, restore?.scroll || 0);
     if (open && view === 'projects') {
       const selected = document.getElementById('checkout-' + open);
       selected?.scrollIntoView({ block: 'nearest' });
@@ -418,6 +432,7 @@
     for (const [value, [name, n]] of Object.entries(entries)) {
       const item = button(name, () => {
         filter = value;
+        if (project) expanded = null;
         renderContent();
       }, { key: 'filter-' + value });
       item.append(count(n));
@@ -439,14 +454,19 @@
         if (shareState(share) === 'published') nextExpiry = Math.min(nextExpiry, share.expires_at * 1000);
       }
     }
+    // Snapshot once before replacing the list, even with many open checkouts.
+    openPanels = new Set(Array.from(document.querySelectorAll('#content article details[open] > summary'),
+      summary => summary.dataset.key));
     const pages = {
-      projects, access, pulls, issues, settings
+      projects, services, access, pulls, issues, settings
     };
     $('#content').replaceChildren(pages[view]());
-    if (focus) {
-      const next = Array.from(document.querySelectorAll('[data-key]')).find(node => node.dataset.key === focus);
-      (next || $('#heading')).focus({ preventScroll: true });
-    }
+    if (focus) focusItem(focus);
+  }
+
+  function focusItem(key) {
+    const next = key && Array.from(document.querySelectorAll('[data-key]')).find(node => node.dataset.key === key);
+    (next || $('#heading')).focus({ preventScroll: true });
   }
 
   function empty(title, description, action, glyph = 'search') {
@@ -648,7 +668,10 @@
     }
     if (!groups[filter]) filter = 'all';
     setFilters(Object.fromEntries(Object.entries(groups).map(([id, items]) => [id, [label(id), items.length]])));
-    $('#summary').textContent = noun(groups[filter].length, 'checkout');
+    if (project) updateSwitcher(groups[filter]);
+    const grouped = byProject(groups[filter]);
+    $('#summary').textContent = (project ? '' : noun(grouped.size, 'project') + ' · ') +
+      noun(groups[filter].length, 'checkout');
     $('#toolbar').hidden = !state.workspaces.length;
     if (!state.workspaces.length) return empty('No projects yet', 'Add a checkout to review its commands before the first run.',
       button('View instructions', addCheckout), 'projects');
@@ -657,15 +680,42 @@
     if (!loading && (!names || checked !== state.health.usage?.names)) {
       body.append(div('warning', icon('issues'), 'Some reserved names could not be checked. Refresh to try again.'));
     }
-    const grouped = byProject(groups[filter]);
     if (!grouped.size) body.append(loading ? note('Checking reserved names…') : noResults());
     for (const [id, items] of grouped) {
       const table = element('section', 'table');
       if (!project) table.append(projectHeader(id, items));
-      for (const ws of items) table.append(checkoutRow(ws, reserved.get(ws.workspace), !!project || showDetails.has(ws.workspace)));
+      for (const ws of items) {
+        if (project && expanded && expanded !== ws.workspace) continue;
+        table.append(checkoutRow(ws, reserved.get(ws.workspace), !!project || showDetails.has(ws.workspace)));
+      }
       body.append(table);
     }
     return body;
+  }
+
+  function checkoutSwitcher() {
+    const select = element('select');
+    select.id = 'checkout-selector';
+    select.setAttribute('aria-label', 'Choose checkout');
+    select.addEventListener('change', () => {
+      expanded = select.value || null;
+      renderContent();
+    });
+    return element('label', 'switcher', icon('branch'), text('Checkout'), select);
+  }
+
+  function updateSwitcher(items) {
+    const select = $('#checkout-selector');
+    select.parentElement.hidden = items.length < 2;
+    if (!items.some(ws => ws.workspace === expanded)) expanded = null;
+    // Leave the native menu open when a poll only changes service state.
+    const options = items.map(ws => [ws.workspace, clean(ws.name) + ' · ' + clean(ws.path)]);
+    options.unshift(['', 'All checkouts']);
+    if (select.length !== options.length || options.some(([id, name], i) =>
+      select[i].value !== id || select[i].textContent !== name)) {
+      select.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
+    }
+    if (select.value !== (expanded || '')) select.value = expanded || '';
   }
 
   function projectHeader(id, items) {
@@ -766,12 +816,21 @@
     } else {
       actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
     }
-    const status = workspaceBadge(ws);
+    const status = div('stack checkout-status', workspaceBadge(ws));
+    if (sharingIssues(ws).length) status.append(text('Sharing issue', 'badge busy'));
+    if (!open && hasLiveRun(ws)) {
+      const size = serviceEntries(ws, local).length;
+      if (size) {
+        const jump = button(noun(size, 'service'), () => navigate('projects', ws.project, key),
+          { classes: 'quiet service-jump', key: 'services-' + key, glyph: 'services' });
+        jump.setAttribute('aria-description', clean(ws.path));
+        status.append(jump);
+      }
+    }
     const title = reveal
       ? div('checkout-title', icon('branch'), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
       : disclosure(key, clean(ws.name), clean(ws.path));
-    const row = div('row checkout', title,
-      sharingIssues(ws).length ? div('stack', status, text('Sharing issue', 'badge busy')) : status, urls, actions);
+    const row = div('row checkout', title, status, urls, actions);
     const item = element('article', open ? 'expanded' : '', row);
     item.id = 'checkout-' + key;
     if (reveal) {
@@ -801,20 +860,13 @@
     }));
     if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
     const local = endpoints(ws);
-    const services = new Map((ws.services || []).map(service => [service.name, service]));
-    for (const ep of local) {
-      if (!services.has(ep.service)) services.set(ep.service, null);
-    }
-    if (!ws.run && canStart(ws) && !services.size) {
+    const entries = serviceEntries(ws, local);
+    if (!ws.run && canStart(ws) && !entries.length) {
       body.append(note('This checkout has not run yet. Choose Commands & data to review its services.'));
     }
-    if (services.size) {
-      if (!ws.active && !retirementPending(ws)) body.append(element('h3', '', 'Last run'));
-      const list = div('services');
-      for (const [name, service] of services) {
-        list.append(serviceRow(ws, name, service, local.find(ep => ep.service === name)));
-      }
-      body.append(list);
+    if (entries.length) {
+      body.append(element('h3', 'service-label', !ws.active && !retirementPending(ws) ? 'Last run' : 'Services',
+        count(entries.length)), serviceList(entries));
     }
     if (privateDevice && local.length && !state.capabilities.tailnet && !state.capabilities.lan) {
       body.append(note('Local URLs open on the host. App sharing is off for this account.'));
@@ -839,7 +891,7 @@
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
     }
     if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
-    if (actions.childElementCount) body.prepend(actions);
+    if (actions.childElementCount) body.append(actions);
     const technical = more('technical-' + ws.workspace, 'Technical details');
     if (Object.keys(ws.ports || {}).length) {
       technical.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
@@ -910,17 +962,82 @@
     const summary = element('summary', '', title);
     summary.dataset.key = key;
     const panel = element('details', 'terminal', summary);
-    // A refresh can replace several open worktrees at once.
-    panel.open = Array.from(document.querySelectorAll('article details[open] summary'))
-      .some(item => item.dataset.key === key);
+    panel.open = openPanels.has(key);
     return panel;
+  }
+
+  // An endpoint can arrive before its process report. Both views must present
+  // the same address and apply the same checks to every action.
+  function serviceEntries(ws, local) {
+    const entries = new Map((ws.services || []).map(service =>
+      [service.name, { ws, name: service.name, service }]));
+    for (const ep of local) {
+      const entry = entries.get(ep.service) || { ws, name: ep.service };
+      entry.ep = ep;
+      entries.set(entry.name, entry);
+    }
+    return [...entries.values()];
+  }
+
+  function serviceList(entries) {
+    const list = div('services');
+    for (const { ws, name, service, ep } of entries) list.append(serviceRow(ws, name, service, ep));
+    return list;
+  }
+
+  function hasLiveRun(ws) {
+    return ws.active && ws.run && !retirementPending(ws);
+  }
+
+  function services() {
+    const entries = state.workspaces.filter(hasLiveRun).flatMap(ws => serviceEntries(ws, endpoints(ws)));
+    $('#toolbar').hidden = !entries.length;
+    if (!entries.length) {
+      $('#summary').textContent = '';
+      return empty('No active services', 'Start a checkout to see its services here.',
+        button('Browse projects', () => navigate('projects'), { glyph: 'projects' }), 'services');
+    }
+
+    const status = entry => entry.service?.status || 'pending';
+    const results = query ? entries.filter(({ ws, name, ep, service }) => matches(
+      ...checkoutFields(ws), name, ep?.url, ep?.backend_port, service?.pid, ws.ports?.[name],
+      ...(ep ? grantsFor(ws, ep).map(share => share.url) : []))) : entries;
+    const counts = new Map(entries.map(entry => [status(entry), 0]));
+    for (const entry of results) counts.set(status(entry), counts.get(status(entry)) + 1);
+    if (!counts.has(filter)) filter = 'all';
+    setFilters({ all: ['All', results.length],
+      ...Object.fromEntries(Array.from(counts, ([key, n]) => [key, [label(key), n]])) });
+    const groups = new Map();
+    let total = 0;
+    for (const entry of results) {
+      if (filter !== 'all' && status(entry) !== filter) continue;
+      if (!groups.has(entry.ws)) groups.set(entry.ws, []);
+      groups.get(entry.ws).push(entry);
+      total++;
+    }
+    $('#summary').textContent = noun(total, 'service') + ' · ' + noun(groups.size, 'checkout');
+    if (!total) return noResults();
+
+    const body = div('sections');
+    for (const [ws, items] of groups) {
+      const open = button('', () => navigate('projects', ws.project, ws.workspace),
+        { classes: 'project-link', key: 'checkout-link-' + ws.workspace });
+      open.append(text(clean(ws.project), 'muted'), icon('expand'), text(clean(ws.name)));
+      open.title = 'View checkout · ' + clean(ws.path);
+      const title = div('service-group', projectMark(ws.project),
+        div('stack', element('h2', '', open), pathLabel(clean(ws.path))), workspaceBadge(ws));
+      body.append(element('article', 'table service-checkout', title, serviceList(items)));
+    }
+    return body;
   }
 
   function serviceRow(ws, name, service, ep) {
     const header = div('service-head', code(clean(name)));
+    if (!service && hasLiveRun(ws)) header.append(badge('pending'));
     if (service) {
       const detail = exitDetail(service);
       header.append(badge(service.status));
+      if (ws.active && service.pid) header.append(text('PID ' + service.pid, 'service-pid'));
       if (detail) header.append(text(detail, 'muted'));
       if (ws.run && !preparationPending(ws)) {
         const stream = ws.teardown && name === 'teardown' ? 'hooks_teardown' : name;
@@ -2577,8 +2694,14 @@
       menu(false);
       $('#menu').focus();
     }
+    if (event.key === 'Escape' && event.target.id === 'search' && event.target.value) {
+      event.preventDefault();
+      event.target.value = '';
+      event.target.dispatchEvent(new Event('input'));
+    }
     if (event.key === '/' && $('#search') && !event.target.matches('input, select, textarea')) {
       event.preventDefault();
+      menu(false);
       $('#search').focus();
       $('#search').select();
     }
