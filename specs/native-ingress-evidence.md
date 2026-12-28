@@ -21,6 +21,24 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Dashboard layout and Lostcoords UI 0.32 on 2026-12-28
+
+- **B1, B3.** The paired dashboard previews covered Projects, an expanded
+  checkout and Services at 1366 and 320 pixels in both themes. Chromium
+  and Brave verified the inset checkout actions, aligned service statuses,
+  startup hooks outside the service index, host-only routes and checkout
+  actions for Git and jj. The documentation suite passed 24 tests. Both
+  app guides were regenerated from Lostcoords UI 0.32.0 at `7f3e1bad4137`.
+- **B5, N2, N5.** The macOS and Linux standard and native forwarding checks
+  passed. Linux private checks passed 612 library tests and the status
+  schema check. The installed checkout guest fixture labels were updated.
+  That guest was not rerun.
+- **N8, N11, partial.** Tower installed `48d060014847`. The executable
+  and running services matched the build. Existing dashboard approvals
+  and the CA matched the preflight. The Mac received the tested JavaScript
+  and CSS byte for byte over verified HTTPS. Wariwari returned HTTP 200
+  at `/` and `/up` with zero shares.
+
 ## Browser approval from a one-use link on 2026-12-28
 
 - **B1, B3.** Chromium and Brave fixtures left the invitation unclaimed
