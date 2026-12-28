@@ -154,7 +154,7 @@ nav button .count { margin-left: auto; color: var(--danger); background: color-m
 }
 .edge :is(.online, .offline) { justify-self: center }
 .edge code { font-size: 12px }
-.online, .offline, .badge::before { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none }
+.online, .offline { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none }
 .online, .offline { color: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 10%, transparent) }
 .offline { color: var(--danger) }
 .profile { display: flex; gap: 10px; align-items: center; padding: 16px 0 0 5px; border-top: 1px solid var(--line); margin-top: 12px }
@@ -215,16 +215,14 @@ main {
 .search input { flex: 1; height: 40px; padding-inline: 41px 38px; font-size: 14px }
 kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid var(--line); width: 20px; height: 20px; font-size: 11px }
 .badge {
-  justify-self: start; white-space: normal; border-radius: 20px; gap: 6px;
-  padding: 2px 9px; color: var(--muted-foreground);
+  justify-self: start; white-space: normal; border-radius: 6px;
+  padding: 2px 8px; color: var(--muted-foreground);
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
-.badge::before { content: ""; width: 6px; height: 6px }
 .badge.good { color: var(--positive) }
 .badge.bad { color: var(--danger) }
-.badge.good::before { background: light-dark(#09a875, currentColor) }
 .badge.busy { color: var(--warn) }
-.table, .card, dialog {
+.card, dialog {
   border: 1px solid var(--line); background: var(--background); border-radius: var(--radius);
   box-shadow: 0 1px 2px #0c251807;
 }
@@ -245,8 +243,9 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .table, .project-group { min-width: 0 }
 /* Keep the hover surface outside the shared toolbar and list edges. */
 .project-group { margin-inline: calc(-1 * var(--list-edge)) }
-.project-group + .project-group { margin-top: 6px }
+.project-group + .project-group { margin-top: 12px }
 .project-group .row { padding-inline: var(--list-edge) }
+.project-group > .expanded > .checkout { padding-inline-end: var(--gap) }
 .project-head, .project-head h2, .checkout-title {
   display: flex; align-items: center; gap: var(--name-gap); min-width: 0;
 }
@@ -286,7 +285,6 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .columns > span:not(:first-child) { padding-left: 12px }
 .service-entry { min-height: 56px; padding-block: 8px }
 .compact .service-entry { min-height: 48px; padding-block: 5px }
-.service-entry:hover { background: var(--accent) }
 .service-entry .service, .service-entry .service-head { display: contents }
 .service-entry .project-link {
   gap: var(--name-gap); justify-content: start; font-size: 14px; font-weight: 550;
@@ -294,10 +292,9 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .service-entry :is(.branch, .process-state, .service-name, .port) { padding-inline: 12px; min-width: 0 }
 .branch { gap: 7px; color: var(--muted-foreground) }
 .branch code, .port > code { color: var(--muted-foreground); font-size: 12px }
-.service-entry .service-name { gap: 0; flex-direction: column; align-items: start }
-.service-entry .service-name code { font: 550 14px/1.4 var(--font-sans) }
-.service-entry .service-pid { font-size: 11px }
-.service-entry .service-head > .actions { grid-area: 1 / 6; justify-content: start; margin-left: 4px }
+.service-entry .service-name { grid-area: 1 / 3 }
+.service-entry .process-state { grid-area: 1 / 4 }
+.service-entry .service-head > .actions { grid-area: 1 / 6; justify-self: stretch; justify-content: start; margin-left: 4px }
 .service-entry .actions .icon-only { padding: 0; width: 32px; color: var(--muted-foreground) }
 .service-entry .port { grid-column: 5; grid-row: 1 }
 .port code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
@@ -306,12 +303,13 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .service-entry details { display: contents }
 .service-entry details > summary {
   display: grid; place-items: center; grid-area: 1 / 7;
-  width: 28px; height: 36px; list-style: none;
+  width: 28px; height: 36px; border-radius: 7px; list-style: none;
 }
+.service-entry details > summary:hover { background: var(--accent) }
 .service-entry details > summary::-webkit-details-marker { display: none }
 .service-entry details[open] .glyph-expand { transform: rotate(90deg) }
 .service-entry details::details-content { grid-column: 1 / -1 }
-.service-entry details[open]::details-content { border-top: 1px solid var(--line); margin-top: 10px; padding: 16px 6px }
+.service-entry details[open]::details-content { margin-top: 10px; padding: 14px 6px 6px }
 .route-info { display: grid; gap: 10px; margin-bottom: 16px }
 @media (max-width: 1100px) {
   .service-index { --columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, .8fr) minmax(108px, .95fr) 85px 116px 28px }
@@ -336,7 +334,6 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   .service-entry details > summary { grid-column: 3; width: 32px; height: 44px }
 }
 .service-label { display: flex; align-items: center; gap: 8px; margin: 0 }
-.service-pid { font: 12px var(--mono); color: var(--muted-foreground) }
 .service-jump {
   display: inline-flex; gap: 5px; justify-self: start; padding: 1px 0; min-height: 24px;
   color: var(--muted-foreground); font-size: 12px; font-weight: 500;
@@ -364,7 +361,7 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .compact .project-head { padding-block: 3px }
 @media (min-width: 736px) {
   .project-head .actions { width: var(--checkout-actions) }
-  .project-head .actions .quiet, .project-group .row > .actions .quiet {
+  .project-head .actions .quiet:not(.new-sibling), .project-group .row > .actions .quiet {
     flex: 1 0 auto; justify-content: start;
   }
   .checkout:has(.disclosure) { align-content: center }
@@ -372,18 +369,14 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   .checkout:has(.disclosure) .checkout-status { align-self: start; padding-top: 3px; gap: 1px }
 }
 .checkout-title .stack > * { white-space: pre-wrap; overflow: visible }
-/* Only sibling checkouts share a divider, starting at the checkout name. */
-.project-group > article + article { position: relative }
-.project-group > article + article::before {
-  content: ""; position: absolute; top: 0; right: var(--list-edge);
-  left: calc(var(--list-edge) + var(--name-inset)); border-top: 1px solid var(--line);
+/* Inset the paint without changing row geometry or pointer targets. */
+.checkout, .service-entry { isolation: isolate; position: relative }
+:is(.checkout, .service-entry)::before {
+  content: ""; position: absolute; z-index: -1; inset: 2px 3px;
+  border-radius: var(--radius); pointer-events: none;
 }
-.table > article + article { border-top: 1px solid var(--line) }
-.table > article:last-child { border-radius: 0 0 var(--radius) var(--radius) }
-.table > article:only-child { border-radius: var(--radius) }
-:is(.table, .project-group) > article:hover { background: color-mix(in srgb, var(--accent) 36%, transparent) }
-article.expanded { background: color-mix(in srgb, var(--accent) 32%, transparent) }
-article.expanded .row { box-shadow: inset 3px 0 var(--primary) }
+:is(.checkout, .service-entry):hover::before { background: color-mix(in srgb, var(--accent) 66%, transparent) }
+.expanded > .checkout::before { background: var(--accent) }
 .row > .actions { gap: 6px; justify-content: end }
 .row > .actions button, .project-head .actions button, .checkout-tools button {
   font-size: 12.5px; min-height: 32px; padding: 5px 10px; gap: 6px;
@@ -398,7 +391,7 @@ article.expanded .row { box-shadow: inset 3px 0 var(--primary) }
 .disclosure:hover { background: transparent }
 .disclosure:hover strong { color: var(--primary) }
 .glyph-expand { color: var(--muted-foreground); width: 15px; height: 15px }
-[aria-expanded="true"] .glyph-expand { transform: rotate(90deg); color: var(--primary) }
+[aria-expanded="true"] .glyph-expand { transform: rotate(90deg) }
 .checkout-title { align-items: start }
 .checkout-title > .glyph-branch { color: var(--muted-foreground); margin-top: 4px }
 .disclosure > .glyph-expand, .checkout-title > .glyph-branch {
@@ -426,23 +419,27 @@ article.expanded .row { box-shadow: inset 3px 0 var(--primary) }
 a { color: var(--link); text-decoration: none }
 a:hover { text-decoration: underline; text-underline-offset: 3px }
 .details {
-  display: grid; gap: 12px;
-  padding: 4px var(--gap) 18px;
+  display: grid; gap: 16px;
+  padding: 14px var(--gap) 20px;
   font-size: 13px;
 }
+.details > .terminal { border: 0; padding-top: 0 }
 .checkout-tools { gap: 6px; padding-top: 2px }
-.checkout-tools .danger { margin-left: auto }
+.checkout-tools .danger { margin-inline-start: auto }
 .warning .actions { margin-top: 5px }
 .services { border: 1px solid var(--line); background: var(--background); border-radius: 10px }
 .service, .reserved { display: grid; gap: 11px; min-width: 0; padding: 14px var(--gap) }
-.service + .service { border-top: 1px solid var(--line) }
-.service-head, .audience { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
-.service-name > code { font-weight: 600; color: var(--foreground); font-size: 14px }
+.services > .service + .service { border-top: 1px solid var(--line) }
+.service-head { display: grid; align-items: center; grid-template-columns: clamp(112px, 20%, 180px) minmax(0, 1fr) auto; gap: 8px 12px }
+.service-name > strong { font-weight: 600; color: var(--foreground); font-size: 14px }
 .process-state > .muted { font-size: 12px }
-.service-head > .actions { margin-left: auto; gap: 6px }
+.service-head > .actions { justify-self: end; grid-column: 3; gap: 6px }
 .service button, .local-url button { font-size: 12px; min-height: 30px; padding: 4px 8px }
 .service .terminal { border: none; padding-top: 0 }
 .service .terminal summary { color: var(--muted-foreground); font-size: 12px; font-weight: 500 }
+.run-hooks { padding-inline: calc(var(--gap) + 1px); display: grid; gap: 4px }
+.run-hooks h3 { margin: 0 }
+.run-hooks .service { padding: 0; gap: 0 }
 .local-timings { margin-top: 16px; min-width: 0; padding: var(--lc-focus-clearance); overflow-x: auto }
 .timings { width: 100%; max-width: 550px; font-size: 12px; font-variant-numeric: tabular-nums; border-collapse: collapse }
 .timings caption { text-align: left; font-weight: 600; margin-bottom: 6px }
@@ -452,8 +449,9 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .timings tbody tr { border-top: 1px solid var(--line) }
 .timings tbody tr:last-child > * { color: var(--foreground); font-weight: 600 }
 .local-timings p { font-size: 12px; margin: 7px 0 0; max-width: 550px }
-.address { display: grid; grid-template-columns: minmax(162px, auto) minmax(0, 1fr); gap: 6px 14px; align-items: center }
-.audience { font-weight: 550 }
+.address { display: grid; grid-template-columns: minmax(112px, 18%) minmax(0, 1fr); gap: 4px 14px; align-items: start }
+.audience { display: grid; gap: 2px; color: var(--detail); font-weight: 500; font-size: 12px }
+.route-state { display: block; font-size: 12px; color: var(--muted-foreground); font-weight: 450 }
 .reserved { gap: 4px; padding-block: 0; color: var(--detail) }
 .terminal .ports { margin-block: 6px 14px }
 dl { display: grid; grid-template-columns: minmax(94px, .36fr) 1fr; gap: 10px 16px; font-size: 13px }
@@ -518,7 +516,7 @@ footer button { translate: none }
 .worktree > code { white-space: pre-wrap }
 .worktree > button { justify-self: start }
 .worktree dl:empty { display: none }
-#panel h3 { border-top: 1px solid var(--line); padding-top: 18px }
+#panel h3 { margin-top: 12px }
 .plan { display: grid; gap: 7px }
 .plan strong { font-size: 13px }
 .command { padding: 12px 15px }
@@ -628,9 +626,13 @@ footer button { translate: none }
   .project-head .actions { margin-left: auto; gap: 4px }
   .project-head .actions button { padding-inline: 8px }
   .project-head .actions .new-sibling { width: 44px; min-height: 44px }
-  .checkout-tools .danger { margin-left: 0 }
+  .checkout-tools .danger { margin-inline-start: 0 }
   .address { grid-template-columns: minmax(0, 1fr) }
   .address .local-url { gap: 6px 10px }
+  .services .service-head, .run-hooks .service-head { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px }
+  .services .process-state, .run-hooks .process-state { grid-area: 2 / 1 / auto / -1 }
+  .services .service-head > .actions, .run-hooks .service-head > .actions { grid-area: 1 / 2 }
+  .services .service-head button, .run-hooks .service-head button, .checkout-tools button { min-height: 44px }
   .service .terminal summary { padding-block: 4px }
   .row { grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 12px 14px }
   .row > .actions { gap: 2px }
@@ -640,7 +642,7 @@ footer button { translate: none }
   .checkout > :nth-child(3) { grid-row: 2 }
   .checkout-status { justify-self: start; padding-left: var(--name-inset) }
   .row .path { font-size: 11.5px }
-  .details { padding: 5px var(--gap) 16px }
+  .details { padding: 12px var(--gap) 18px }
   .card { padding: 18px }
   .dialog-head, #panel, footer { padding-inline: 12px }
   footer:has(#back-to-logs), footer:has(.primary) { gap: 6px }

@@ -83,17 +83,17 @@ try {
       case 'git-create':
         await dialog.waitFor({ state: 'hidden' });
         await button(page, 'sample').click();
-        await button(row(main), 'New worktree').click();
-        await dialog.getByLabel('Worktree name').fill('paired');
-        await button(dialog, 'Review worktree').click();
-        await confirm('Create worktree');
+        await button(row(main), 'New checkout').click();
+        await dialog.getByLabel('Checkout name').fill('paired');
+        await button(dialog, 'Review checkout').click();
+        await confirm('Create checkout');
         break;
       case 'git-keep':
         await button(row(sibling), 'Remove checkout').click();
         await confirm('Remove from Parcela');
         break;
       case 'git-register':
-        await button(row(main), 'Browse Git worktrees').click();
+        await button(row(main), 'Browse checkouts').click();
         await button(dialog.locator('.worktree').filter({ hasText: sibling }), 'Register checkout').click();
         await confirm('Register checkout');
         break;

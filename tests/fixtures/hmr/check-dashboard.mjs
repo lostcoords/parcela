@@ -339,7 +339,12 @@ try {
   const env = name => page.locator('article').filter({ hasText: name }).first();
   const nav = name => click(name, page.locator('nav'));
   const copied = () => page.evaluate(() => window.copied);
-  const noOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  const noOverflow = async () => {
+    const [scroll, available] = await page.evaluate(() => [
+      document.documentElement.scrollWidth, document.documentElement.clientWidth
+    ]);
+    assert(scroll <= available, `Horizontal overflow: ${scroll}px in ${available}px`);
+  };
   async function holdLog(name, start) {
     const held = Promise.withResolvers();
     const path = '**/logs/' + name;
@@ -608,11 +613,14 @@ try {
   await switcher.selectOption(workspaceId(1));
   await page.setViewportSize({ width: 1366, height: 900 });
   const menu = await switcher.elementHandle();
+  const technicalSummary = page.locator('article.expanded').getByText('Technical details', { exact: true });
+  await technicalSummary.click();
   workspaces[0].services[1].pid++;
   await click('Refresh');
-  await page.getByText('PID 65434', { exact: true }).waitFor();
+  await page.getByText(/worker 65434/).waitFor();
   assert(await menu.evaluate(select => select.isConnected));
   assert.equal(await switcher.inputValue(), workspaceId(1));
+  await technicalSummary.click();
   workspaces[0].services[1].pid--;
   await switcher.selectOption('');
   assert.equal(await page.locator('article.expanded').count(), 3);
@@ -631,10 +639,10 @@ try {
   assert.deepEqual(writes, [['/api/login', { ticket }]]);
 
   const storefrontHeader = page.locator('.project-head').filter({ hasText: 'storefront' });
-  await click('New worktree', storefrontHeader);
+  await click('New checkout', storefrontHeader);
   await dialog.getByRole('heading', { name: 'Choose a source checkout' }).waitFor();
   await dialog.locator('select').selectOption(workspaceId(2));
-  await click('New worktree', dialog);
+  await click('New checkout', dialog);
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   await click('Cancel', dialog);
   await page.locator('#shortcuts [data-project="storefront"]').click();
@@ -673,7 +681,7 @@ try {
   await click('Add checkout');
   await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
   assert.equal(await dialog.locator('select').count(), 0);
-  assert.equal(await by('New worktree', dialog).count(), 0);
+  assert.equal(await by('New checkout', dialog).count(), 0);
   await click('Done', dialog);
   state.workspaces = workspaces;
   await click('Refresh');
@@ -748,7 +756,7 @@ try {
   storefront.endpoints = [web];
   storefront.checkout_state = 'missing';
   await click('Refresh');
-  await by('Check Git status', env('storefront')).waitFor({ state: 'detached' });
+  await by('Inspect checkout', env('storefront')).waitFor({ state: 'detached' });
   assert.equal(await copy.count(), 0);
   storefront.checkout_state = 'verified';
   storefront.ready = false;
@@ -813,12 +821,12 @@ try {
   storefront.state = 'ready';
   await click('Refresh');
   await env('storefront').locator('.row').getByText('Ready', { exact: true }).waitFor();
-  await click('Check Git status', env('storefront'));
+  await click('Inspect checkout', env('storefront'));
   await dialog.getByText('3 tracked, 2 untracked', { exact: true }).waitFor();
   await dialog.getByText(bad, { exact: true }).waitFor();
   assert.equal(await dialog.locator('img').count(), 0);
   stale = true;
-  await click('Check Git status', dialog);
+  await click('Refresh status', dialog);
   await dialog.getByText(/Checkout changed/).waitFor();
   assert.equal(await dialog.getByText(bad, { exact: true }).count(), 0);
   stale = false;
@@ -834,8 +842,8 @@ try {
   await dialog.locator('summary').click();
   await sourceCheckout.selectOption(workspaceId(2));
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
-  await click('New worktree', dialog);
-  const worktreeName = dialog.getByLabel('Worktree name');
+  await click('New checkout', dialog);
+  const worktreeName = dialog.getByLabel('Checkout name');
   await worktreeName.fill('signup');
   for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
     await worktreeName.dispatchEvent('keydown', { key: 'Enter', ...composing });
@@ -848,18 +856,18 @@ try {
   await click('Cancel', dialog);
   // Even a review with an approval must identify the exact Git commit.
   await click('Add checkout');
-  await click('New worktree', dialog);
-  await dialog.getByLabel('Worktree name').fill('signup');
+  await click('New checkout', dialog);
+  await dialog.getByLabel('Checkout name').fill('signup');
   stale = true;
-  await click('Review worktree', dialog);
+  await click('Review checkout', dialog);
   await dialog.getByText(/Refresh and review the worktree again/).waitFor();
   stale = false;
-  assert.equal(await by('Create worktree', dialog).count(), 0);
+  assert.equal(await by('Create checkout', dialog).count(), 0);
   await click('Cancel', dialog);
   await click('Add checkout');
   assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
   assert.equal(inventories, 0);
-  await click('Browse Git worktrees', dialog);
+  await click('Browse checkouts', dialog);
   await dialog.getByText('6 paths').waitFor();
   assert.equal(inventories, 1);
   assert.equal(await dialog.locator('img, a, .warning').count(), 0);
@@ -886,7 +894,7 @@ try {
   await dialog.getByText('b'.repeat(40)).waitFor();
   assert.equal(writes.length, 1);
   await click('Cancel', dialog);
-  await click('Browse Git worktrees', env('storefront'));
+  await click('Browse checkouts', env('storefront'));
   await find.fill('not-a-match');
   await dialog.getByText('No matching checkouts.').waitFor();
   assert.equal(inventories, 2);
@@ -963,7 +971,7 @@ try {
   await dialog.getByText('old service').waitFor();
   assert.equal(await dialog.getByText('Running', { exact: true }).count(), 0);
   await click('Done', dialog);
-  await click('View teardown logs', env('storefront'));
+  await click('View Final teardown logs', env('storefront'));
   await dialog.getByText('final hook').waitFor();
   assert.deepEqual(logReads, ['hooks_teardown', 'teardown', 'hooks_teardown']);
   await click('Done', dialog);
@@ -1215,7 +1223,7 @@ try {
   const beforeRetirement = writes.length;
   await click('Remove checkout', env('docs'));
   for (const name of [workspaces[3].path, workspaces[3].workspace, 'Git worktree', 'Verified at last status check',
-      'Check Git status', ...retirement.local_urls,
+      'Inspect checkout', ...retirement.local_urls,
       'svc:app-abcdefghij', 'svc:app-bbcdefghij', 'Declared on the last run. Retirement skips it.', resource.data,
       'old-uploads', 'baseline', 'cache · ' + 'a'.repeat(64), 'private · ' + 'b'.repeat(64), 'cache_storage']) {
     await dialog.getByText(name, { exact: true }).waitFor();
@@ -1225,7 +1233,7 @@ try {
   assert.equal(await by('Review folder deletion', dialog).count(), 0);
   assert.equal(await dialog.locator('a, .command').count(), 0);
   await dialog.getByText(/No hooks run/).waitFor();
-  await click('Check Git status', dialog);
+  await click('Inspect checkout', dialog);
   await dialog.getByText('3 tracked, 2 untracked').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -1275,21 +1283,21 @@ try {
   assert.equal(await by('Commands & data', preview).count(), 0);
   assert((await preview.innerText()).includes('reconnect PATH'));
   assert(!(await preview.innerText()).includes('status --worktrees'));
-  assert.equal(await by('Read jj revision', preview).count(), 0);
-  assert.equal(await by('Browse jj workspaces', preview).count(), 0);
+  assert.equal(await by('Inspect checkout', preview).count(), 0);
+  assert.equal(await by('Browse checkouts', preview).count(), 0);
   workspaces[6].checkout_state = 'verified';
   await click('Refresh');
-  await click('Read jj revision', preview);
+  await click('Inspect checkout', preview);
   await dialog.getByText(/last recorded revision/).waitFor();
   await dialog.getByText('feature', { exact: true }).waitFor();
   await click('Done', dialog);
   const beforeCheckout = writes.length;
-  await click('New workspace', preview);
-  await dialog.getByLabel('Workspace name').fill('signup');
-  await click('Review workspace', dialog);
+  await click('New checkout', preview);
+  await dialog.getByLabel('Checkout name').fill('signup');
+  await click('Review checkout', dialog);
   await dialog.getByText(/Unrecorded edits stay in the original folder/).waitFor();
   await dialog.getByText('b'.repeat(40), { exact: true }).waitFor();
-  await by('Create workspace', dialog).waitFor();
+  await by('Create checkout', dialog).waitFor();
   await click('Cancel', dialog);
 
   // Folder deletion needs a new review, pinned to an unambiguous path.
@@ -1319,16 +1327,15 @@ try {
   missing.source_state = 'missing';
   await click('Add checkout');
   assert.equal(await sourceCheckout.inputValue(), workspaceId(7));
-  await by('New workspace', dialog).waitFor();
-  assert.equal(await by('New worktree', dialog).count(), 0);
+  await by('New checkout', dialog).waitFor();
   assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
-  await click('Browse jj workspaces', dialog);
+  await click('Browse checkouts', dialog);
   await dialog.getByText('signup', { exact: true }).waitFor();
   await dialog.getByText('a'.repeat(40), { exact: true }).waitFor();
   await dialog.locator('.warning').getByText(/partial list/).waitFor();
   await dialog.getByText('parcela -w ' + workspaceId(7) + ' status --worktrees', { exact: true }).waitFor();
   assert.equal(inventories, 5);
-  assert.equal(await by('New worktree', dialog).count(), 0);
+  assert.equal(await by('New checkout', dialog).count(), 1);
   await click('Register checkout', dialog);
   await dialog.getByText('/tmp/waiting', { exact: true }).waitFor();
   await dialog.getByText('b'.repeat(40), { exact: true }).waitFor();
@@ -1402,21 +1409,21 @@ try {
   await noOverflow();
   assert.equal(await by('Inspect', preview).count(), 0);
   assert((await preview.innerText()).includes('reconnect PATH'));
-  await click('New worktree', env('payments'));
+  await click('New checkout', env('payments'));
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('combobox').count(), 0);
-  await dialog.getByLabel('Worktree name').fill('../escape');
-  assert.equal(await by('Review worktree', dialog).isDisabled(), true);
-  await dialog.getByLabel('Worktree name').fill('signup');
+  await dialog.getByLabel('Checkout name').fill('../escape');
+  assert.equal(await by('Review checkout', dialog).isDisabled(), true);
+  await dialog.getByLabel('Checkout name').fill('signup');
   assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
-  await click('Review worktree', dialog);
+  await click('Review checkout', dialog);
   await dialog.getByText('/tmp/project-signup', { exact: true }).waitFor();
   await dialog.getByText('b'.repeat(40)).waitFor();
   await dialog.getByText('Home directory', { exact: true }).waitFor();
   await noOverflow();
   nextCheckout = { ...checkout(22, 'signup', 'storefront', 'stopped', 'preview'),
     path: '/tmp/project-signup', run: null, services: null, endpoints: [] };
-  await confirm('Create worktree', '/api/workspaces/' + workspaceId(2) + '/worktree', { create: 'signup' });
+  await confirm('Create checkout', '/api/workspaces/' + workspaceId(2) + '/worktree', { create: 'signup' });
   await page.getByRole('heading', { name: 'Projects storefront' }).waitFor();
   assert.equal(await env('billing').count(), 0);
   await env('signup').getByText(/has not run yet/).waitFor();
@@ -1465,19 +1472,19 @@ try {
     assert(await by('Continue', dialog).isDisabled());
     await sha.fill(head.repeat(40));
     await click('Continue', dialog);
-    assert.equal(await dialog.getByLabel('Worktree name').inputValue(), 'pr-42');
-    await click('Review worktree', dialog);
+    assert.equal(await dialog.getByLabel('Checkout name').inputValue(), 'pr-42');
+    await click('Review checkout', dialog);
     if (head === 'a') {
       await dialog.getByText(/does not match your PR commit/).waitFor();
-      assert.equal(await by('Create worktree', dialog).count(), 0);
+      assert.equal(await by('Create checkout', dialog).count(), 0);
       await click('Cancel', dialog);
     } else {
-      await by('Create worktree', dialog).waitFor();
+      await by('Create checkout', dialog).waitFor();
       await dialog.getByText('/tmp/project-pr-42', { exact: true }).waitFor();
       assert.equal(writes.length, beforePR);
       nextCheckout = { ...checkout(23, 'pr-42', 'storefront', 'stopped', 'preview'),
         path: '/tmp/project-pr-42', run: null, services: null, endpoints: [] };
-      await confirm('Create worktree', '/api/workspaces/' + workspaceId(1) + '/worktree', { create: 'pr-42' });
+      await confirm('Create checkout', '/api/workspaces/' + workspaceId(1) + '/worktree', { create: 'pr-42' });
       await env('pr-42').getByText(/has not run yet/).waitFor();
     }
   }
@@ -1691,7 +1698,7 @@ try {
       Date.now = () => until * 1000;
       document.dispatchEvent(new Event('visibilitychange'));
       return [document.querySelector('[data-key="filter-shared"] .count').textContent,
-        document.querySelector('article.expanded .address + .address .badge').textContent];
+        document.querySelector('article.expanded .address + .address .route-state').textContent];
     } finally { Date.now = clock; }
   }, exampleShare.expires_at), ['0', 'Expired']);
   await nav('Projects');
@@ -1951,6 +1958,8 @@ try {
   await page.evaluate(() => localStorage.setItem('parcela:auto-open', '1'));
   authenticated = true;
   workspaces[0] = checkout(1, 'storefront', 'storefront', 'ready');
+  const prestart = { name: 'prestart', pid: null, status: 'completed', restartable: false };
+  workspaces[0].services.push(prestart);
   state.capabilities.remote = state.capabilities.tailnet = true;
   const previous = workspaces[4].services;
   workspaces[4].services = [{ name: 'worker', status: 'exited', exit_code: 7 }];
@@ -1959,7 +1968,9 @@ try {
   const url = endpoint.tailnet_candidate = 'https://app-abcdef2345.example.test';
   await page.reload();
   await nav('Services');
-  await env('storefront').getByText('Host only').waitFor();
+  await env('storefront').locator('.port').getByText('Host only', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Before start', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('prestart', { exact: true }).count(), 0);
   assert.equal(await page.locator('.service a[href*=".localhost"]').count(), 0);
   const pairedShareAction = env('storefront').locator('.port-sharing');
   await by('Share on Tailscale', pairedShareAction).waitFor();
@@ -1975,6 +1986,24 @@ try {
   await page.getByRole('link', { name: 'Open shared app', exact: true }).waitFor();
   workspaces[0].shares = [];
   await nav('Projects');
+  const expandedShop = env('storefront');
+  await expandedShop.locator('.disclosure').click();
+  const serviceCard = expandedShop.locator('.services');
+  await serviceCard.waitFor();
+  const right = bounds => bounds.x + bounds.width;
+  assert(Math.abs(right(await by('Stop', expandedShop).boundingBox()) - right(await serviceCard.boundingBox())) < 0.5);
+  const states = await serviceCard.locator('.process-state .badge').evaluateAll(badges =>
+    badges.map(badge => badge.getBoundingClientRect().x));
+  assert.equal(new Set(states).size, 1);
+  assert.equal(await serviceCard.locator('.address').first().getByText('Published', { exact: true }).count(), 0);
+  await serviceCard.getByText('Host only', { exact: true }).waitFor();
+  const startup = expandedShop.locator('.run-hooks');
+  await startup.getByRole('heading', { name: 'Startup hooks' }).waitFor();
+  await startup.getByText('Before start', { exact: true }).waitFor();
+  await startup.getByText('Completed', { exact: true }).waitFor();
+  assert.equal(await serviceCard.getByText('Before start', { exact: true }).count(), 0);
+  await expandedShop.locator('.disclosure').click();
+  workspaces[0].services.pop();
   await env('storefront').getByText('Host only').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   logReads.length = 0;
@@ -2006,21 +2035,21 @@ try {
   const beforePairedReview = writes.length;
   await click('Add checkout');
   await sourceCheckout.selectOption(workspaceId(1));
-  await click('New worktree', dialog);
-  await dialog.getByLabel('Worktree name').fill('signup');
-  await click('Review worktree', dialog);
+  await click('New checkout', dialog);
+  await dialog.getByLabel('Checkout name').fill('signup');
+  await click('Review checkout', dialog);
   await dialog.getByText('/tmp/project-signup', { exact: true }).waitFor();
-  await by('Create worktree', dialog).waitFor();
+  await by('Create checkout', dialog).waitFor();
   await click('Cancel', dialog);
   await env('storefront').locator('.disclosure').click();
   assert.equal(await copy.count(), 0);
   assert.equal(inventories, 5);
-  await click('Browse Git worktrees', env('storefront'));
+  await click('Browse checkouts', env('storefront'));
   await dialog.getByText(/terminal commands refer to the host/).waitFor();
   await dialog.getByText('payments', { exact: true }).waitFor();
   assert.equal(await dialog.locator('a').count(), 0);
   assert.equal(inventories, 6);
-  assert.equal(await by('New worktree', dialog).count(), 1);
+  assert.equal(await by('New checkout', dialog).count(), 1);
   await click('Register checkout', dialog);
   await dialog.getByText('/tmp/waiting', { exact: true }).waitFor();
   await by('Register checkout', dialog).waitFor();
@@ -2070,7 +2099,7 @@ try {
       return document.querySelectorAll('a[data-expires]').length;
     } finally { Date.now = clock; }
   }, exampleShare.expires_at), 0);
-  assert.equal(await by('New worktree', env('storefront')).count(), 1);
+  assert.equal(await by('New checkout', env('storefront')).count(), 1);
   await noOverflow();
   workspaces[0].shares[0].run = workspaceId(720);
   await click('Refresh');

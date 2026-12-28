@@ -762,13 +762,10 @@
         footer.replaceChildren(cancel, action(ws, { variant: 'primary' }));
       }));
     }
-    const git = sources.every(ws => ws.vcs === 'git');
-    const jj = sources.every(ws => ws.vcs === 'jj');
-    const browse = button(git ? 'Worktrees' : jj ? 'Workspaces' : 'Checkouts', () => choose(false),
+    const browse = button('Checkouts', () => choose(false),
       { variant: 'ghost', glyph: 'branch', key: 'browse-project-' + id });
-    const label = git ? 'New worktree' : jj ? 'New workspace' : 'New checkout';
-    const create = button(label, () => choose(true),
-      { glyph: 'plus', only: true, classes: 'new-sibling', key: 'create-project-' + id });
+    const create = button('New checkout', () => choose(true),
+      { variant: 'ghost', glyph: 'plus', only: true, classes: 'new-sibling', key: 'create-project-' + id });
     for (const action of [browse, create]) {
       action.setAttribute('aria-haspopup', 'dialog');
       action.setAttribute('aria-description', sources.length === 1 ? clean(sources[0].path) : clean(id));
@@ -890,8 +887,13 @@
       body.append(element('h3', 'service-label', !ws.active && !retirementPending(ws) ? 'Last run' : 'Services',
         count(entries.length)), serviceList(entries));
     }
+    const hooks = (ws.services || []).filter(service => hookLabel(ws, service.name));
+    if (hooks.length) {
+      body.append(element('section', 'run-hooks', element('h3', '', ws.teardown ? 'Run hooks' : 'Startup hooks'),
+        ...hooks.map(service => serviceRow(ws, service.name, service))));
+    }
     if (privateDevice && local.length && !state.capabilities.tailnet && !state.capabilities.lan) {
-      body.append(note('Local URLs open on the host. App sharing is off for this account.'));
+      body.append(note('App sharing is off for this account.'));
     }
     if (reserved.length) {
       body.append(div('reserved', element('h3', '', 'Reserved names'),
@@ -900,17 +902,17 @@
     }
     const actions = div('actions checkout-tools');
     if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
-      actions.append(button(inspectionLabel(ws), () => {
+      actions.append(button('Inspect checkout', () => {
         openDialog('Checkout status', true);
         panel.append(fields({ Checkout: code(clean(ws.path)), 'Workspace ID': code(ws.workspace) }));
         checkoutInspection(ws, true);
-        footer.replaceChildren(button('Done', closeDialog));
-      }, { glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
+        footer.replaceChildren(button('Done', closeDialog, { variant: 'ghost' }));
+      }, { variant: 'ghost', glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
       actions.append(browseButton(ws, { key: 'inspect-worktrees-' + ws.workspace }));
       if (canRegisterSibling(ws)) actions.append(newWorktreeButton(ws, { key: 'new-worktree-' + ws.workspace }));
     }
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
-      actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
+      actions.append(button('Commands & data', () => review(ws, 'inspect'), { variant: 'ghost', key: 'data-' + ws.workspace }));
     }
     if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + ws.workspace }));
     if (actions.childElementCount) body.append(actions);
@@ -919,7 +921,7 @@
       technical.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
         div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(name + ' ' + port))));
     }
-    const processes = (ws.services || []).filter(s => ws.active && s.pid);
+    const processes = entries.map(entry => entry.service).filter(s => ws.active && s?.pid);
     technical.append(fields({
       ...(processes.length ? { 'Service PIDs': code(processes.map(s => clean(s.name) + ' ' + s.pid).join(' · ')) } : {}),
       Checkout: code(clean(ws.path)),
@@ -991,8 +993,8 @@
   // An endpoint can arrive before its process report. Both views must present
   // the same address and apply the same checks to every action.
   function serviceEntries(ws, local) {
-    const entries = new Map((ws.services || []).map(service =>
-      [service.name, { ws, name: service.name, service }]));
+    const entries = new Map((ws.services || []).filter(service => !hookLabel(ws, service.name))
+      .map(service => [service.name, { ws, name: service.name, service }]));
     for (const ep of local) {
       const entry = entries.get(ep.service) || { ws, name: ep.service };
       entry.ep = ep;
@@ -1057,29 +1059,38 @@
     return ws.teardown && name === 'teardown' ? 'hooks_teardown' : name;
   }
 
+  function hookLabel(ws, name) {
+    // The manifest reserves setup and prestart for hooks. A final teardown
+    // has its own run and log stream even when a service uses that name.
+    if (name === 'setup') return 'Setup';
+    if (name === 'prestart') return 'Before start';
+    if (logStream(ws, name) === 'hooks_teardown') return 'Final teardown';
+    return null;
+  }
+
   function canRestart(ws, service) {
     return canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service?.restartable;
   }
 
   function serviceRow(ws, name, service, ep) {
     const indexed = view === 'services';
-    const identity = div('service-name', code(clean(name)));
+    const title = hookLabel(ws, name) || clean(name);
+    const identity = div('service-name', element('strong', '', title));
     const status = div('process-state');
     const header = div('service-head', identity, status);
     if (!service && hasLiveRun(ws)) status.append(badge('pending'));
     if (service) {
       const detail = exitDetail(service);
       status.append(badge(service.status));
-      if (ws.active && service.pid) identity.append(text('PID ' + service.pid, 'service-pid'));
       if (detail) status.append(text(detail, 'muted'));
       if (ws.run && !preparationPending(ws)) {
         const stream = logStream(ws, name);
         const show = button('Logs', () => logs(ws, stream),
-          { glyph: 'logs', classes: 'service-logs', key: 'service-logs-' + ws.run + '-' + name });
-        show.setAttribute('aria-label', 'View ' + clean(name) + ' logs');
+          { variant: 'ghost', glyph: 'logs', classes: 'service-logs', key: 'service-logs-' + ws.run + '-' + name });
+        show.setAttribute('aria-label', 'View ' + title + ' logs');
         const actions = div('actions', show);
         if (canRestart(ws, service)) {
-          actions.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', only: indexed, key: 'restart-' + ws.run + '-' + name }));
+          actions.append(button('Restart', () => restart(ws, service), { variant: 'ghost', glyph: 'refresh', only: indexed, key: 'restart-' + ws.run + '-' + name }));
         }
         header.append(actions);
       }
@@ -1090,7 +1101,8 @@
       const url = ep && address(ws, ep);
       const target = url ? appLink(url, 'visit-' + ep.hostname, port ?? 'Open') : code(port ?? '—');
       if (url) target.setAttribute('aria-label', 'Open ' + url + ' in a new tab');
-      row.append(div('port', target, ep && privateDevice ? text('Host only', 'muted') : null));
+      const access = ep ? [privateDevice ? 'Host only' : '', ep.route !== 'published' ? label(ep.route) : ''].filter(Boolean).join(' · ') : '';
+      row.append(div('port', target, access ? text(access, 'route-state') : null));
     }
     if (!ep) return row;
 
@@ -1106,18 +1118,17 @@
     const connection = more('route-' + ep.hostname, 'Connection details');
     const info = indexed ? div('route-info') : row;
     if (indexed) {
-      if (share) status.append(text(networkName(share), 'count'));
-      if (ep.route !== 'published') status.append(text(label(ep.route), 'muted'));
       const summary = connection.querySelector('summary');
       summary.title = 'Connection details';
       summary.setAttribute('aria-label', 'Connection details for ' + clean(name));
       summary.replaceChildren(icon('expand'));
       connection.append(info);
     }
-    const local = div('address', div('audience', text(privateDevice && !indexed ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, true));
+    const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local URL'),
+      ep.route !== 'published' ? text(label(ep.route), 'route-state') : null), urlLabel(ws, ep, true));
     info.append(local);
     if (share) {
-      const shared = div('address', div('audience', text(networkName(share)), badge(shareState(share))),
+      const shared = div('address', div('audience', text(networkName(share)), text(label(shareState(share)), 'route-state')),
         sharedApp(ws, share, true) || code(clean(share.url)));
       info.append(shared);
     }
@@ -1126,6 +1137,7 @@
     connection.append(fields({
       Owner: clean(ws.account) + ' · ' + clean(ws.path),
       Application: applicationReady(ws, ep) ? 'Ready' : 'Readiness unconfirmed',
+      ...(ep.route === 'published' ? { Route: 'Published' } : {}),
       'Backend port': ep.backend_port ?? 'Unavailable',
       Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
       Authentication: ep.admission === 'local' ? 'Local access · No Parcela sign-in' : 'Unknown',
@@ -2189,10 +2201,6 @@
     }
   }
 
-  function inspectionLabel(ws) {
-    return ws.vcs === 'git' ? 'Check Git status' : 'Read jj revision';
-  }
-
   async function inspect(ws, action) {
     const info = await api(workspacePath(ws, action), { revision: ws.revision });
     if (info.workspace !== ws.workspace || info.revision !== ws.revision || info.vcs !== ws.vcs) {
@@ -2206,7 +2214,7 @@
   function checkoutInspection(ws, start) {
     const results = div('inspection');
     results.setAttribute('aria-live', 'polite');
-    const check = button(inspectionLabel(ws), load, { glyph: 'branch' });
+    const check = button(start ? 'Refresh status' : 'Inspect checkout', load, { variant: 'ghost', glyph: 'branch' });
     panel.append(results, check);
 
     async function load() {
@@ -2245,8 +2253,7 @@
   }
 
   function newWorktreeButton(ws, options) {
-    return button(ws.vcs === 'jj' ? 'New workspace' : 'New worktree',
-      () => nameWorktree(ws), { glyph: 'plus', ...options });
+    return button('New checkout', () => nameWorktree(ws), { variant: 'ghost', glyph: 'plus', ...options });
   }
 
   function sourcePicker(sources, choose) {
@@ -2277,22 +2284,22 @@
 
   function nameWorktree(ws, pull) {
     const jj = ws.vcs === 'jj';
-    const name = jj ? 'Workspace name' : 'Worktree name';
-    openDialog(jj ? 'New jj workspace' : 'New Git worktree');
+    const name = 'Checkout name';
+    openDialog('New checkout');
     const source = fields({ 'Source checkout': code(clean(ws.path)) });
     const input = control('input');
     if (pull) input.value = 'pr-' + pull.number;
     input.placeholder = 'signup';
     input.maxLength = 63;
     input.setAttribute('aria-label', name);
-    const submit = button(jj ? 'Review workspace' : 'Review worktree', () => {
+    const submit = button('Review checkout', () => {
       const create = input.value.trim();
       if (!create) return;
       const effect = jj ? 'jj uses the recorded revision. Unrecorded edits stay in the original folder.'
         : 'Git checks out the selected commit with a detached HEAD. Uncommitted changes stay in the original folder.';
-      confirmAction(ws, jj ? 'Create jj workspace?' : 'Create Git worktree?',
+      confirmAction(ws, 'Create checkout?',
         effect + ' The new environment starts stopped. Review its commands before running it.',
-        jj ? 'Create workspace' : 'Create worktree', 'worktree', { create }, jj ? 'Workspace created' : 'Worktree created', false, pull?.commit);
+        'Create checkout', 'worktree', { create }, 'Checkout created', false, pull?.commit);
     }, { variant: 'primary' });
     submit.disabled = !pull;
     input.addEventListener('input', () => {
@@ -2313,15 +2320,14 @@
   }
 
   function browseButton(ws, options) {
-    return button(ws.vcs === 'git' ? 'Browse Git worktrees' : 'Browse jj workspaces',
-      () => browseWorktrees(ws), { glyph: 'projects', ...options });
+    return button('Browse checkouts', () => browseWorktrees(ws), { variant: 'ghost', glyph: 'projects', ...options });
   }
 
   function browseWorktrees(ws) {
     const git = ws.vcs === 'git';
-    const current = openDialog(git ? 'Git worktrees' : 'jj workspaces', true);
-    const refresh = button('Refresh list', load, { glyph: 'refresh' });
-    footer.replaceChildren(refresh, button('Done', closeDialog));
+    const current = openDialog('Checkouts', true);
+    const refresh = button('Refresh list', load, { variant: 'ghost', glyph: 'refresh' });
+    footer.replaceChildren(refresh, button('Done', closeDialog, { variant: 'ghost' }));
     if (canRegisterSibling(ws)) footer.append(newWorktreeButton(ws, { variant: 'primary' }));
     load();
 
