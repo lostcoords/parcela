@@ -21,6 +21,25 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Browser approval from a one-use link on 2026-12-28
+
+- **B1, B3.** Chromium and Brave fixtures left the invitation unclaimed
+  until browser consent. Approval opened the dashboard without a terminal
+  comparison. The short-code flow still waited for its terminal comparison.
+  Returning profiles could use a session or fresh proof before claiming a
+  link. The documentation suite passed 24 tests.
+- **B5, N2, N5.** Standard checks passed on macOS and Linux. The macOS
+  native forwarding checks and the Linux private suite passed. The latter
+  passed 612 library tests and the status schema check. The isolated browser
+  proof and synthetic transport edge suites passed.
+- **N8, N11, N12, partial.** Tower installed `44d3e9b74dbe`. The running
+  edge, issuer and user service matched the new binary. The private
+  dashboard became ready after the service restart and served the exact
+  updated script to the Mac over verified HTTPS. The CA and enrolled
+  approval matched the preflight. Wariwari returned HTTP 200 at `/` and
+  `/up` with zero shares. A new live pairing, the release archive
+  installation check and the five installed guest modes remain unverified.
+
 ## Returning browsers and profile replacement on 2026-12-28
 
 - **B1, B3.** Chromium and Brave fixtures opened the dashboard from an
