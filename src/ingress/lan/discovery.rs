@@ -218,6 +218,15 @@ impl Drop for Advertisement {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Conflict;
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("mDNS name conflict")
+    }
+}
+impl std::error::Error for Conflict {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,12 +242,3 @@ mod tests {
         }
     }
 }
-
-#[derive(Debug)]
-pub(crate) struct Conflict;
-impl std::fmt::Display for Conflict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("mDNS name conflict")
-    }
-}
-impl std::error::Error for Conflict {}
