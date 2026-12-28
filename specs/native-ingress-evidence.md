@@ -21,6 +21,27 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Returning browsers and profile replacement on 2026-12-28
+
+- **B1, B3.** Chromium and Brave fixtures opened the dashboard from an
+  invitation using a valid session or a fresh browser proof. A fresh profile
+  waited for terminal confirmation. The Linux isolated browser proof suite
+  kept the existing session open after a wrong code, signed it out after
+  confirmation, and accepted the new key. Explicitly suspended approvals
+  could still be replaced in the proof fixture.
+- **B5, N2, N5.** `scripts/check` and `scripts/check-native --private`
+  passed on Linux. The private suite passed 612 library tests and the
+  status schema check. The synthetic transport edge suite passed. On
+  macOS, `scripts/check`, `scripts/check-native` and the standalone browser
+  proof unit tests passed.
+- **N8, N11, N12, partial.** Tower installed `e5173c5e1efc`. The running
+  edge, issuer and user service matched the new binary. The CA and active
+  approval matched the preflight. The Mac received the exact dashboard
+  script over verified HTTPS. Wariwari returned HTTP 200 at `/` and `/up`
+  with zero active shares. The live browser profile, phone pairing, the
+  release archive installation check and the five installed private-access
+  guest modes remain unverified. Tower lacks QEMU and guest inputs.
+
 ## Short dashboard pairing codes on 2026-12-28
 
 - **B1, B3.** Chromium and Brave covered the eight-letter code, the
