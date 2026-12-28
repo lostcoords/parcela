@@ -245,7 +245,7 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .project-group { margin-inline: calc(-1 * var(--list-edge)) }
 .project-group + .project-group { margin-top: 12px }
 .project-group .row { padding-inline: var(--list-edge) }
-.project-group > .expanded > .checkout { padding-inline-end: var(--gap) }
+.project-group > :is(.expanded, .closing) > .checkout { padding-inline-end: var(--gap) }
 .project-head, .project-head h2, .checkout-title {
   display: flex; align-items: center; gap: var(--name-gap); min-width: 0;
 }
@@ -370,13 +370,17 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 }
 .checkout-title .stack > * { white-space: pre-wrap; overflow: visible }
 /* Inset the paint without changing row geometry or pointer targets. */
-.checkout, .service-entry { isolation: isolate; position: relative }
-:is(.checkout, .service-entry)::before {
+.checkout-card, .service-entry { isolation: isolate; position: relative }
+:is(.checkout-card, .service-entry)::before {
   content: ""; position: absolute; z-index: -1; inset: 2px 3px;
   border-radius: var(--radius); pointer-events: none;
 }
-:is(.checkout, .service-entry):hover::before { background: color-mix(in srgb, var(--accent) 66%, transparent) }
-.expanded > .checkout::before { background: var(--accent) }
+:is(.checkout-card, .service-entry):hover::before { background: color-mix(in srgb, var(--accent) 66%, transparent) }
+.checkout-card:is(.expanded, .closing)::before { background: color-mix(in srgb, var(--accent) 65%, var(--background)) }
+.checkout-panel.sliding { overflow: clip }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="none"], [data-motion="reduced"]) { --checkout-motion: 1 }
+}
 .row > .actions { gap: 6px; justify-content: end }
 .row > .actions button, .project-head .actions button, .checkout-tools button {
   font-size: 12.5px; min-height: 32px; padding: 5px 10px; gap: 6px;
@@ -420,14 +424,14 @@ a { color: var(--link); text-decoration: none }
 a:hover { text-decoration: underline; text-underline-offset: 3px }
 .details {
   display: grid; gap: 16px;
-  padding: 14px var(--gap) 20px;
+  padding: 8px var(--gap) 20px;
   font-size: 13px;
 }
 .details > .terminal { border: 0; padding-top: 0 }
 .checkout-tools { gap: 6px; padding-top: 2px }
 .checkout-tools .danger { margin-inline-start: auto }
 .warning .actions { margin-top: 5px }
-.services { border: 1px solid var(--line); background: var(--background); border-radius: 10px }
+.services { min-width: 0 }
 .service, .reserved { display: grid; gap: 11px; min-width: 0; padding: 14px var(--gap) }
 .services > .service + .service { border-top: 1px solid var(--line) }
 .service-head { display: grid; align-items: center; grid-template-columns: clamp(112px, 20%, 180px) minmax(0, 1fr) auto; gap: 8px 12px }
@@ -437,7 +441,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .service button, .local-url button { font-size: 12px; min-height: 30px; padding: 4px 8px }
 .service .terminal { border: none; padding-top: 0 }
 .service .terminal summary { color: var(--muted-foreground); font-size: 12px; font-weight: 500 }
-.run-hooks { padding-inline: calc(var(--gap) + 1px); display: grid; gap: 4px }
+.run-hooks { padding-inline: var(--gap); display: grid; gap: 4px }
 .run-hooks h3 { margin: 0 }
 .run-hooks .service { padding: 0; gap: 0 }
 .local-timings { margin-top: 16px; min-width: 0; padding: var(--lc-focus-clearance); overflow-x: auto }

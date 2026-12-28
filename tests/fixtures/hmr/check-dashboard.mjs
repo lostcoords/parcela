@@ -453,6 +453,32 @@ try {
   assert((await box('.new-sibling')).height >= 44);
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
+  const motionCard = page.locator('.checkout-card').first();
+  const motionToggle = motionCard.locator('.disclosure');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await motionToggle.focus();
+  const motion = await motionCard.evaluate(card => {
+    const id = card.id;
+    const toggle = () => document.getElementById(id).querySelector('.disclosure');
+    const panel = () => document.getElementById(id).querySelector('.checkout-panel');
+    toggle().click();
+    const entered = panel().getAnimations().length === 1;
+    toggle().click();
+    const exiting = panel().inert && panel().getAnimations().length === 1;
+    const closed = toggle().getAttribute('aria-expanded') === 'false';
+    toggle().click();
+    return { entered, exiting, closed, reopened: !panel().inert, focused: document.activeElement === toggle() };
+  });
+  assert.deepEqual(motion, { entered: true, exiting: true, closed: true, reopened: true, focused: true });
+  await motionCard.locator('.checkout-panel').evaluate(panel =>
+    Promise.all(panel.getAnimations().map(animation => animation.finished)));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await motionToggle.press('Enter');
+  assert.equal(await motionCard.locator('.checkout-panel').count(), 0);
+  await motionToggle.press('Enter');
+  assert.equal(await motionCard.locator('.checkout-panel').evaluate(panel => panel.getAnimations().length), 0);
+  await motionToggle.press('Enter');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   // Search active runs across projects, including workers without a URL.
   await nav('Services');
   assert.deepEqual(await listFrame(), projectFrame);
@@ -1986,6 +2012,8 @@ try {
   await page.getByRole('link', { name: 'Open shared app', exact: true }).waitFor();
   workspaces[0].shares = [];
   await nav('Projects');
+  await click('Refresh');
+  await page.locator('a[href*=".example.test"]').waitFor({ state: 'detached' });
   const expandedShop = env('storefront');
   await expandedShop.locator('.disclosure').click();
   const serviceCard = expandedShop.locator('.services');
@@ -2003,6 +2031,7 @@ try {
   await startup.getByText('Completed', { exact: true }).waitFor();
   assert.equal(await serviceCard.getByText('Before start', { exact: true }).count(), 0);
   await expandedShop.locator('.disclosure').click();
+  await expandedShop.locator('.checkout-panel').waitFor({ state: 'detached' });
   workspaces[0].services.pop();
   await env('storefront').getByText('Host only').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });

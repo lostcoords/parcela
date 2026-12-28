@@ -451,7 +451,7 @@
       }
     }
     // Snapshot once before replacing the list, even with many open checkouts.
-    openPanels = new Set(Array.from(document.querySelectorAll('#content article details[open] > summary'),
+    openPanels = new Set(Array.from(document.querySelectorAll('#content article details[open]:not([inert] *) > summary'),
       summary => summary.dataset.key));
     const pages = {
       projects, services, access, pulls, issues, settings
@@ -524,14 +524,56 @@
   }
 
   function disclosure(key, title, detail) {
-    const toggle = button('', () => {
-      expanded = expanded === key ? null : key;
-      renderContent();
-    }, { variant: 'row', classes: 'disclosure', key: 'toggle-' + key });
+    const toggle = button('', () => toggleCheckout(key), { variant: 'row', classes: 'disclosure', key: 'toggle-' + key });
     toggle.append(icon('expand'), div('stack', element('strong', '', title), pathLabel(detail)));
     toggle.setAttribute('aria-expanded', String(expanded === key));
     toggle.title = detail;
     return toggle;
+  }
+
+  function toggleCheckout(key) {
+    const previous = expanded;
+    expanded = previous === key ? null : key;
+    if (!getComputedStyle(document.documentElement).getPropertyValue('--checkout-motion').trim()) {
+      renderContent();
+      return;
+    }
+
+    const panelFor = id => document.getElementById('checkout-' + id)?.querySelector('.checkout-panel');
+    const hidden = { height: '0px', opacity: '0' };
+    const frame = panel => {
+      if (!panel) return hidden;
+      const { height, opacity } = getComputedStyle(panel);
+      return { height, opacity };
+    };
+    const leaving = panelFor(previous)?.firstElementChild;
+    const startExit = frame(leaving?.parentElement);
+    const startEnter = frame(panelFor(expanded));
+    renderContent();
+
+    const closed = document.getElementById('checkout-' + previous);
+    if (leaving && closed && !panelFor(previous)) {
+      // Keep only the visual exit. Controls leave the keyboard and accessibility tree immediately.
+      const panel = div('checkout-panel', leaving);
+      panel.inert = true;
+      closed.classList.add('closing');
+      closed.append(panel);
+      slideCheckout(panel, startExit, hidden, () => {
+        panel.remove();
+        closed.classList.remove('closing');
+      });
+    }
+    const entering = panelFor(expanded);
+    if (entering) slideCheckout(entering, startEnter, frame(entering), () => entering.classList.remove('sliding'));
+  }
+
+  function slideCheckout(panel, from, to, finish) {
+    const style = getComputedStyle(panel);
+    const duration = style.getPropertyValue(panel.inert ? '--lc-duration-exit-sm' : '--lc-duration-enter-sm').trim();
+    const milliseconds = parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000);
+    const easing = style.getPropertyValue(panel.inert ? '--lc-ease-accelerate' : '--lc-ease-decelerate').trim();
+    panel.classList.add('sliding');
+    panel.animate([from, to], { duration: milliseconds, easing, fill: 'backwards' }).finished.then(finish, finish);
   }
 
   function localUrl(hostname) {
@@ -850,7 +892,7 @@
       ? div('checkout-title', icon('branch'), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
       : disclosure(key, clean(ws.name), clean(ws.path));
     const row = div('row checkout', title, status, urls, actions);
-    const item = element('article', open ? 'expanded' : '', row);
+    const item = element('article', open ? 'checkout-card expanded' : 'checkout-card', row);
     item.id = 'checkout-' + key;
     if (reveal) {
       const heading = title.querySelector('h2');
@@ -858,7 +900,7 @@
       heading.dataset.key = 'toggle-' + key;
     }
     if (open) {
-      const body = details(ws, reserved);
+      const body = div('checkout-panel', details(ws, reserved));
       body.id = 'details-' + key;
       if (!reveal) title.setAttribute('aria-controls', body.id);
       item.append(body);
