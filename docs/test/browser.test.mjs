@@ -165,7 +165,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await page.waitForFunction(() => window.copied?.includes('PARCELA_DATA_DIR'));
   const copied = await page.evaluate(() => window.copied);
   assert.match(copied, /https:\/\/parcela\.run\/docs\/frameworks\.md/);
-  assert.match(copied, /parcela status --wait/);
+  assert.match(copied, /With approval, start locally with parcela up and check its readiness result/);
   assert.equal(page.url(), 'https://parcela.run/');
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('disabled'); }; });
   await setup.click();
