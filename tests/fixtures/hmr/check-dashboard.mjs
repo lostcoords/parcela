@@ -19,12 +19,17 @@ const files = { 'index.html': 'text/html', 'app.js': 'text/javascript', 'style.c
 const bootstrap = "(()=>{const ticket=location.hash.startsWith('#login=')?location.hash.slice(7):null;history.replaceState(null,'','/');window.parcelaTicket=ticket})()";
 const hash = createHash('sha256').update(bootstrap).digest('base64');
 for (const [name, contentType] of Object.entries(files)) {
-  const raw = await readFile(join(source, name), 'utf8');
+  let raw = await readFile(join(source, name), 'utf8');
+  if (name === 'style.css') raw = await readFile(join(source, 'ui/controls.css'), 'utf8') + '\n' + raw;
   const body = raw.replace('<!-- bootstrap -->', `<script>${bootstrap}</script>`);
   assets.set(name === 'index.html' ? '/' : '/' + name, { contentType, body, headers: {
-    'Content-Security-Policy': `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'`,
+    'Content-Security-Policy': `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'`,
     'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'
   } });
+}
+
+for (const font of ['geist.woff2', 'plex.woff2']) {
+  assets.set('/' + font, { contentType: 'font/woff2', body: await readFile(join(source, 'ui', font)) });
 }
 
 function checkout(i, name, project, state, role = 'primary') {
@@ -281,8 +286,9 @@ async function respond(route) {
   if (ws && (action === 'plan' || action === 'retirement')) return ok({
     revision: ws.revision, workspace: ws.workspace, source: ws.path, project: ws.project, vcs: ws.vcs,
     ...(action === 'plan' ? plan : ws.vcs === 'jj' ? missing : retirement) });
-  if (ws && action === 'logs') return ok(logList);
-  if (workspaces.some(item => path === `/api/workspaces/${item.workspace}/logs/${action}`)) {
+  const logs = workspaces.find(item => path.startsWith(`/api/workspaces/${item.workspace}/at/${item.revision}/logs`));
+  if (logs && action === 'logs') return ok(logList);
+  if (logs) {
     assert(Object.hasOwn(logOutput, action));
     logReads.push(action);
     return ok({ lines: logOutput[action], page: 1, pages: 1, older: null, newer: null });
@@ -384,17 +390,168 @@ try {
   assert(!html.includes(ticket) && !html.includes(csrf));
   assert.equal(await by('Copy URL').count(), 0);
   await noOverflow();
+  // Navigation must not move the search, filter baseline or start of the list.
+  async function listFrame() {
+    await page.evaluate(() => document.fonts.ready);
+    return page.evaluate(() => ['#heading', '#search', '#filters', '#content'].map(selector => {
+      const { x, y, height } = document.querySelector(selector).getBoundingClientRect();
+      return selector === '#content' ? [x, y] : [x, y, height];
+    }));
+  }
+  const projectFrame = await listFrame();
+  // The kit's row utility must survive the production source(none) build.
+  const serviceTab = page.locator('#nav-services');
+  const originalTab = await serviceTab.boundingBox();
+  await serviceTab.hover();
+  await page.mouse.down();
+  await serviceTab.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+  });
+  assert.deepEqual(await serviceTab.boundingBox(), originalTab);
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  async function box(selector) {
+    const bounds = await page.locator(selector).first().boundingBox();
+    assert(bounds, selector);
+    return bounds;
+  }
+  const center = bounds => bounds.y + bounds.height / 2;
+  assert(Math.abs(center(await box('header img')) - center(await box('#heading'))) < 1);
+  async function projectColumns() {
+    const mark = await box('.project-head .mark');
+    const title = await box('.project-head .project-link');
+    const name = await box('.disclosure strong');
+    const filters = await box('.filter-row');
+    const right = bounds => bounds.x + bounds.width;
+    assert.equal(mark.x, filters.x);
+    assert.equal(right(await box('.new-sibling')), right(filters));
+    assert.equal(right(await box('.project-group .row .actions button:last-child')), right(filters));
+    assert.equal(mark.x, (await box('.disclosure .glyph-expand')).x);
+    assert.equal(title.x, name.x);
+    assert.equal(name.x, (await box('.disclosure .path')).x);
+    assert(Math.abs(center(name) - center(await box('.disclosure .glyph-expand'))) < 1);
+    return mark.x;
+  }
+  const firstColumn = await projectColumns();
+  assert.equal((await box('.project-head .glyph-branch')).x, (await box('.row .glyph-logs')).x);
+  assert(Math.abs(center(await box('.disclosure strong')) - center(await box('.checkout-status .badge'))) < 1);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await projectColumns();
+  assert.equal((await box('.row a.url span')).x, (await box('.disclosure strong')).x);
+  assert((await box('.new-sibling')).height >= 44);
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
   // Search active runs across projects, including workers without a URL.
   await nav('Services');
+  assert.deepEqual(await listFrame(), projectFrame);
+  assert.equal((await box('.service-entry .mark')).x, firstColumn);
+  const headerStart = await page.locator('.columns span').first().evaluate(label =>
+    label.getBoundingClientRect().x + parseFloat(getComputedStyle(label).paddingLeft));
+  assert.equal(headerStart, firstColumn);
   const serviceRows = page.locator('.service');
   assert.equal(await serviceRows.count(), 6);
   assert.equal(await env('job-retries').count(), 0);
   const serviceURL = workspaces[0].endpoints[0].url;
-  await serviceRows.locator('a[href="' + serviceURL + '"]').getByText(serviceURL, { exact: true }).click({ trial: true });
+  const storefrontService = serviceRows.filter({ has: page.locator('.port a[href="' + serviceURL + '"]') });
+  await storefrontService.getByRole('link', { name: 'Open ' + serviceURL + ' in a new tab' }).click({ trial: true });
+  async function assertServiceAlignment() {
+    const logs = await storefrontService.locator('.service-logs').boundingBox();
+    const disclosure = await storefrontService.locator('summary').boundingBox();
+    assert(Math.abs((logs.y + logs.height / 2) - (disclosure.y + disclosure.height / 2)) < 1);
+  }
+  await assertServiceAlignment();
+  await storefrontService.locator('summary').click();
+  await assertServiceAlignment();
+  await storefrontService.getByRole('link', { name: 'Open', exact: true }).getByText(serviceURL, { exact: true }).click({ trial: true });
+  await storefrontService.locator('summary').click();
   assert.equal(await by('Restart').count(), 2);
+  // Restart reviews keep the chosen stream, filter and focus on Back. A
+  // rejected review never reuses a confirmation from the previous attempt.
+  await page.setViewportSize({ width: 320, height: 568 });
+  const openLogs = by('View web logs', storefrontService);
+  const shortOutput = logOutput.web;
+  logOutput.web = Array.from({ length: 80 }, (_, i) => 'Listening ' + i);
+  await openLogs.focus();
+  await page.keyboard.press('Enter');
+  const reviewRestart = by('Restart', dialog);
+  await reviewRestart.waitFor();
+  // A missing surface color can leave the checkout list visible through a review.
+  const fills = await dialog.evaluate(el => [el, el.querySelector('.dialog-head')].map(
+    node => getComputedStyle(node).backgroundColor));
+  assert.equal(fills[0], fills[1]);
+  assert.notEqual(fills[0], 'rgba(0, 0, 0, 0)');
+  const filterLogs = dialog.getByRole('searchbox');
+  await filterLogs.fill('Listening');
+  const logRegion = dialog.getByRole('region', { name: 'Service output' });
+  await logRegion.evaluate(el => { el.scrollTop = 240; });
+  await noOverflow();
+  await page.route('**/prepare', route => route.fulfill({ status: 409, json: { error: 'Review changed' } }), { times: 1 });
+  await reviewRestart.press('Enter');
+  await dialog.getByRole('alert').waitFor();
+  assert(await by('Back', dialog).evaluate(button => button === document.activeElement));
+  assert.equal(await by('Restart service', dialog).count(), 0);
+  await click('Back', dialog);
+  assert.equal(await filterLogs.inputValue(), 'Listening');
+  assert.equal(await logRegion.evaluate(el => el.scrollTop), 240);
+  const delayedReview = Promise.withResolvers();
+  await page.route('**/prepare', route => delayedReview.resolve(route), { times: 1 });
+  await reviewRestart.press('Enter');
+  const pendingReview = await delayedReview.promise;
+  const approveRestart = by('Restart service', dialog);
+  assert(await approveRestart.isDisabled());
+  const pendingBounds = await approveRestart.boundingBox();
+  await pendingReview.fulfill({ json: { approval: 'review-only', commands: [] } });
+  await dialog.locator('button[aria-busy]').waitFor({ state: 'hidden' });
+  assert.deepEqual(await approveRestart.boundingBox(), pendingBounds);
+  await dialog.getByText('web', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert(await reviewRestart.evaluate(button => button === document.activeElement));
+  assert.equal(await filterLogs.inputValue(), 'Listening');
+  await dialog.getByRole('combobox').selectOption('worker');
+  await dialog.getByText('No matching lines.').waitFor();
+  assert.equal(await reviewRestart.isVisible(), false);
+  await page.keyboard.press('Escape');
+  assert(await openLogs.evaluate(button => button === document.activeElement));
+  assert.deepEqual(logReads.splice(0), ['web', 'worker']);
+  logOutput.web = shortOutput;
+
+  // A delayed Follow read must not cross into a replacement run. Recheck
+  // the open sheet when the ordinary account poll changes the service.
+  await openLogs.click();
+  await reviewRestart.waitFor();
+  const originalRun = workspaces[0].run;
+  const originalService = workspaces[0].services[0];
+  workspaces[0].services[0] = { name: 'web', status: 'restarting', restartable: false };
+  await dialog.getByText('Restarting', { exact: true }).waitFor({ timeout: 7000 });
+  assert(!await reviewRestart.isVisible());
+  const finishOld = await holdLog('web', () => click('Follow', dialog));
+  workspaces[0].run = workspaceId(909);
+  workspaces[0].revision++;
+  await dialog.getByText(/This run ended or changed/).waitFor({ timeout: 7000 });
+  await finishOld({ json: { lines: ['wrong run'], page: 1, pages: 1 } });
+  assert(!await reviewRestart.isVisible());
+  assert(await by('Follow', dialog).isDisabled());
+  assert.equal(await by('Follow', dialog).getAttribute('aria-pressed'), 'false');
+  assert(!(await logRegion.innerText()).includes('wrong run'));
+  await click('Done', dialog);
+  workspaces[0].run = originalRun;
+  workspaces[0].revision--;
+  workspaces[0].services[0] = originalService;
+  await click('Refresh');
+  await by('Restart', storefrontService).waitFor();
+  assert.deepEqual(logReads.splice(0), ['web']);
+  await page.setViewportSize({ width: 1366, height: 900 });
   await page.keyboard.press('/');
   const serviceSearch = page.getByRole('searchbox');
   assert(await serviceSearch.evaluate(input => document.activeElement === input));
+  await serviceSearch.fill('no-such-service');
+  await page.getByText('No matches', { exact: true }).waitFor();
+  for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    await serviceSearch.dispatchEvent('keydown', { key: 'Escape', ...composing });
+    assert.equal(await serviceSearch.inputValue(), 'no-such-service');
+  }
+  await serviceSearch.press('Escape');
+  assert.equal(await serviceRows.count(), 6);
   await page.keyboard.type('65433');
   assert.equal(await serviceRows.count(), 3);
   assert.equal(await by('View worker logs').count(), 3);
@@ -405,7 +562,7 @@ try {
   await serviceSearch.fill('payments');
   assert.equal(await serviceRows.count(), 2);
   await page.locator('[data-key="filter-running"]').click();
-  const fromServices = page.locator('[data-key="checkout-link-' + workspaceId(2) + '"]');
+  const fromServices = page.locator('[data-key="checkout-link-' + workspaceId(2) + '-web"]');
   await fromServices.click();
   await click('Services', page.locator('#heading'));
   assert.equal(await serviceSearch.inputValue(), 'payments');
@@ -420,6 +577,7 @@ try {
   await page.locator('[data-key="filter-pending"]').click();
   assert.equal(await serviceRows.count(), 1);
   await serviceRows.getByText('Pending', { exact: true }).waitFor();
+  await serviceRows.locator('summary').click();
   await serviceRows.getByText(workspaces[2].endpoints[0].url, { exact: true }).waitFor();
   assert.equal(await serviceRows.getByRole('button').count(), 0);
   assert.equal(await serviceRows.getByRole('link').count(), 0);
@@ -429,7 +587,13 @@ try {
   assert.equal(await serviceRows.count(), 6);
   await page.setViewportSize({ width: 360, height: 810 });
   await noOverflow();
-  await page.locator('[data-key="checkout-link-' + workspaceId(2) + '"]').click();
+  await page.locator('[data-key="checkout-link-' + workspaceId(2) + '-web"]').click();
+  await page.setViewportSize({ width: 320, height: 568 });
+  const title = await page.locator('#heading').boundingBox();
+  const searchBounds = await page.locator('#search').boundingBox();
+  assert.equal(title.x, searchBounds.x);
+  assert.equal(title.width, searchBounds.width);
+  assert(title.height < 130, 'Project title should fit below the back button');
   const switcher = page.getByRole('combobox', { name: 'Choose checkout' });
   assert.equal(await switcher.inputValue(), workspaceId(2));
   assert.equal(await page.locator('article.expanded').count(), 1);
@@ -548,12 +712,16 @@ try {
   // A lost state read invalidates both actions, even if recovery returns
   // identical data. Stale buttons cannot write after the view is replaced.
   const oldCopy = await copy.elementHandle();
-  await page.route('**/api/state', route => route.abort(), { times: 1 });
+  // Keep polling offline until the assertions finish. A background poll
+  // can otherwise consume a one-shot failure before the manual refresh.
+  const interruptState = route => route.abort();
+  await page.route('**/api/state', interruptState);
   await click('Refresh');
   await page.getByText(/Connection interrupted/).waitFor();
   assert.equal(await copy.count(), 0);
   assert.equal(await openLocal.count(), 0);
   await oldCopy.evaluate(button => button.click());
+  await page.unroute('**/api/state', interruptState);
   await click('Refresh');
   await copy.waitFor();
   assert.deepEqual(await copied(), [web.url]);
@@ -660,8 +828,13 @@ try {
   await sourceCheckout.selectOption(workspaceId(2));
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   await click('New worktree', dialog);
-  await dialog.getByLabel('Worktree name').fill('signup');
-  await dialog.getByLabel('Worktree name').press('Enter');
+  const worktreeName = dialog.getByLabel('Worktree name');
+  await worktreeName.fill('signup');
+  for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    await worktreeName.dispatchEvent('keydown', { key: 'Enter', ...composing });
+    assert.equal(await worktreeName.inputValue(), 'signup');
+  }
+  await worktreeName.press('Enter');
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   await dialog.getByText('/tmp/project-signup', { exact: true }).waitFor();
   await dialog.getByText(/detached HEAD/).waitFor();
@@ -734,12 +907,37 @@ try {
   const local = env('storefront').getByRole('link').first();
   assert.equal(await local.getAttribute('rel'), 'noopener noreferrer');
   assert.equal(await local.getAttribute('href'), workspaces[0].endpoints[0].url);
+  // A rejected write has already consumed the approval. Leave the keyboard
+  // on Cancel and require a fresh review before the next restart.
+  const restartPath = '/api/workspaces/' + workspaceId(1) + '/restart';
+  const restartParams = { service: 'web', run: workspaceId(101) };
+  await page.setViewportSize({ width: 320, height: 568 });
+  const webLogs = by('View web logs', env('storefront'));
+  await webLogs.press('Enter');
+  await reviewRestart.press('Enter');
+  await approveRestart.waitFor();
+  await dialog.locator('button[aria-busy]').waitFor({ state: 'hidden' });
+  stale = true;
+  await approveRestart.press('Enter');
+  await dialog.getByText(/The project changed/).waitFor();
+  assert.equal(await approveRestart.count(), 0);
+  assert(await by('Cancel', dialog).evaluate(button => button === document.activeElement));
+  await page.keyboard.press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  assert(await webLogs.evaluate(button => button === document.activeElement));
+  assert.deepEqual(logReads.splice(0), ['web']);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes.at(-1), [restartPath, restartParams]);
+  stale = false;
+  await page.setViewportSize({ width: 1366, height: 900 });
   await click('Restart', env('storefront'));
-  assert.equal(writes.length, 1);
-  await confirm('Restart service', '/api/workspaces/' + workspaceId(1) + '/restart', { service: 'web', run: workspaceId(101) });
+  assert.equal(writes.length, 2);
+  await confirm('Restart service', restartPath, restartParams);
   await click('Stop', env('storefront'));
   await confirm('Stop environment', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) });
 
+  const beforeStart = writes.length;
+  assert.equal(beforeStart, 4);
   const runningServices = workspaces[0].services;
   workspaces[0].services = [{ name: 'teardown', status: 'running', restartable: false }];
   workspaces[0].teardown = 'running';
@@ -752,9 +950,11 @@ try {
   logList = { names: ['build', 'hooks_teardown', 'teardown'], partial: false };
   await click('Logs', env('storefront'));
   await dialog.getByText('final hook').waitFor();
+  await dialog.getByText('Running', { exact: true }).waitFor();
   assert.deepEqual(logReads, ['hooks_teardown']);
   await dialog.getByRole('combobox').selectOption('teardown');
   await dialog.getByText('old service').waitFor();
+  assert.equal(await dialog.getByText('Running', { exact: true }).count(), 0);
   await click('Done', dialog);
   await click('View teardown logs', env('storefront'));
   await dialog.getByText('final hook').waitFor();
@@ -791,13 +991,15 @@ try {
   await click('Start', env('docs'));
   await checkStartPlan();
   await dialog.getByText('setup · Runs once for fresh data').waitFor();
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, beforeStart);
   await click('Cancel', dialog);
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, beforeStart);
   stale = true;
   await click('Start', env('docs'));
-  await click('Start environment', dialog);
-  await dialog.getByText('plan_changed').waitFor();
+  await by('Start environment', dialog).press('Enter');
+  await dialog.getByText(/The project changed/).waitFor();
+  assert(await by('Cancel', dialog).evaluate(button => button === document.activeElement));
+  assert.equal(writes.length, beforeStart + 1);
   assert.equal(await by('Start environment', dialog).count(), 0);
   assert.deepEqual(writes.at(-1), [docs + 'up', { digest: plan.digest }]);
   await click('Cancel', dialog);
@@ -971,12 +1173,13 @@ try {
     await click('Refresh');
     await application.filter({ hasText: /^Ready$/ }).waitFor();
   }
-  await page.route('**/api/state', route => route.abort(), { times: 1 });
+  await page.route('**/api/state', interruptState);
   await click('Refresh');
   await page.getByText(/Connection interrupted/).waitFor();
   assert.equal(await application.innerText(), 'Readiness unconfirmed');
   // A fresh application check does not depend on edge publication.
   workspaces[0] = { ...storefront, state: 'unavailable', ready: false, endpoints: [{ ...web, route: 'verifying' }] };
+  await page.unroute('**/api/state', interruptState);
   await click('Refresh');
   await application.filter({ hasText: /^Ready$/ }).waitFor();
   assert.equal(await copy.count(), 0);
@@ -1879,6 +2082,10 @@ try {
   assets.set('/device.js', { ...assets.get('/app.js'), body: await readFile(join(source, 'device.js'), 'utf8') });
   const proofs = [];
   await context.route(origin + '/api/device/*', route => {
+    const headers = route.request().headers();
+    assert.equal(headers.origin, origin);
+    assert.equal(headers.referer, undefined);
+    assert.equal(headers['x-csrf-token'], 'device');
     const step = new URL(route.request().url()).pathname.split('/').pop();
     proofs.push(step);
     if (step === 'prove') return route.fulfill({ json: { code: '123456' } });

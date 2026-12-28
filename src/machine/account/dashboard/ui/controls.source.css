@@ -1,0 +1,6 @@
+@import "tailwindcss" source(none);
+@import "@lostcoords/ui/css/theme.css";
+@import "@lostcoords/ui/css/base.css";
+@import "@lostcoords/ui/css/utilities.css";
+@import "@lostcoords/ui/css/components/button.css";
+@import "@lostcoords/ui/css/components/input.css";

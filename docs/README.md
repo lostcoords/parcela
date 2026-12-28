@@ -89,6 +89,16 @@ Use `lc_code_block` for code with a copy button. The site loads `lostcoords/ui/h
 
 After a lostcoords-ui upgrade, run `bin/rails g lostcoords_ui:agents`. Include the refreshed `AGENTS.md` with the lockfile and check search in a browser. The Rails suite checks the kit version.
 
+To work on the kit alongside the site, use a trusted sibling checkout at the pinned revision. The Gemfile pins a commit without a branch name, so this local override skips Bundler's branch-name check for this app. Revision checks still apply.
+
+```sh
+bundle config set --local local.lostcoords-ui ../../lostcoords-ui
+bundle config set --local disable_local_branch_check true
+bundle info --path lostcoords-ui
+```
+
+These settings stay in the ignored `docs/.bundle` directory. To return to the pinned source, run `bundle config unset --local local.lostcoords-ui` and `bundle config unset --local disable_local_branch_check`.
+
 The site uses `data-theme="dark"` and `darkreader-lock`. The header, social cards, favicon and Apple touch icon use Fence Buddy from `assets/brand/logo.png`. The touch icon is a 180 px square on `#171717`.
 
 ## Check machine-readable pages

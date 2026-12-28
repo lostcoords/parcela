@@ -69,7 +69,7 @@ fn reply(status: StatusCode, mime: &str, body: impl Into<Bytes>) -> Reply {
         .header("cross-origin-opener-policy","same-origin")
         .header("cross-origin-resource-policy","same-origin")
         .header("x-frame-options","DENY")
-        .header("content-security-policy",format!("default-src 'none'; script-src 'self' 'sha256-{hash}'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'"))
+        .header("content-security-policy",format!("default-src 'none'; script-src 'self' 'sha256-{hash}'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'"))
         .body(Full::new(body.into())).expect("fixed dashboard headers")
 }
 
@@ -104,7 +104,26 @@ fn asset(path: &str, headers: &HeaderMap) -> Option<Reply> {
         ),
         "/style.css" => (
             "text/css; charset=utf-8",
-            Bytes::from_static(include_bytes!("style.css")),
+            Bytes::from_static(
+                concat!(
+                    include_str!("ui/controls.css"),
+                    "\n",
+                    include_str!("style.css")
+                )
+                .as_bytes(),
+            ),
+        ),
+        "/geist.woff2" => (
+            "font/woff2",
+            Bytes::from_static(include_bytes!("ui/geist.woff2")),
+        ),
+        "/plex.woff2" => (
+            "font/woff2",
+            Bytes::from_static(include_bytes!("ui/plex.woff2")),
+        ),
+        "/notices.txt" => (
+            "text/plain; charset=utf-8",
+            Bytes::from_static(include_bytes!("ui/NOTICES.txt")),
         ),
         "/app.js" => (
             "text/javascript; charset=utf-8",

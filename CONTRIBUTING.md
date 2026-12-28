@@ -56,8 +56,31 @@ Choose the task a reader needs to finish. A tutorial gives them a result they ca
 
 Edit the Markdown views under `docs/app/views/pages`. Register new pages in `docs/app/models/docs.rb`. Link to the page that owns a fact, keep public routes stable and leave historical release notes intact.
 
+## Build the dashboard
+
+Cargo embeds the checked-in dashboard assets. Building Parcela alone needs no UI tooling.
+
+To edit the templates or shared controls, use [Bun](https://bun.sh/) and a trusted `../lostcoords-ui` checkout with its Ruby and npm build dependencies installed. The 0.31.0 build was verified at `c892edc25387`. Run these commands from the Parcela repository root.
+
+```sh
+(
+  cd src/machine/account/dashboard/ui
+  bun run kit
+  bun run build
+  bun run check
+)
+(cd tests/fixtures/hmr && npm ci --ignore-scripts)
+PARCELA_NO_TRUST=1 node tests/fixtures/hmr/check-dashboard.mjs
+```
+
+`bun run kit` builds the sibling's npm package into the ignored `ui/.lostcoords-ui/` and installs it as a local Bun workspace using the frozen lockfile. Repeat it after kit source edits, then run `bun run build` and `bun run check`. The build reads the local workspace without changing the sibling's `dist/` or registering a global link.
+
+Edit the shells and component templates in `ui/`. Include the generated HTML, CSS, fonts and notices in the change. After a kit version change, update the workspace version in `package.json`, refresh `bun.lock` with `bun install` against the new local build, and regenerate `ui/AGENTS.md` with `bunx lc-check --agents` from that directory.
+
+The dashboard loads without a JavaScript framework or external resources. Keep account data out of the templates. The browser clones controls and sets text and properties in `app.js`. Edit `style.css` for the dashboard layout. The native dialog keeps the current review and its one-use approval together.
+
 ## Verify documentation changes
 
-Use the [site guide](https://parcela.run/docs/docs-site) to run the Rails, JavaScript and browser checks. The dashboard ships as static assets embedded in Rust. Run its headless browser fixture from the repository root after installing the locked dependencies under `tests/fixtures/hmr`.
+Use the [site guide](https://parcela.run/docs/docs-site) to run the Rails, JavaScript and browser checks.
 
 Run the example you changed. The installation guest runs `examples/native`. Include skipped checks in your report. Publishing requires separate approval.

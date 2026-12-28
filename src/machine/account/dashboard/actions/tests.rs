@@ -99,6 +99,17 @@ async fn dashboard_reads_only_the_selected_log_even_in_large_workspaces() -> Res
     assert_eq!(choices["partial"], true);
     assert_eq!(choices["names"].as_array().unwrap().len(), 512);
     assert!(!choices.to_string().contains("worker"));
+    let catalog = Catalog::open(&agent.account, true)?;
+    let revision = catalog.get(id)?.revision;
+    let selected = || {
+        agent.clone().read(
+            format!("/api/workspaces/{id}/at/{revision}/logs/worker"),
+            String::new(),
+        )
+    };
+    assert_eq!(selected().await?, read("/worker").await?);
+    catalog.advance(id, revision)?;
+    assert!(selected().await.is_err());
     let result = read("/worker").await?;
     assert_eq!(result["page"], 2);
     assert_eq!(result["pages"], 2);

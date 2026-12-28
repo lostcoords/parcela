@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Private dashboard · Parcela</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/device.js"></script>
+</head>
+<body>
+  <main id="gate">
+    <img src="/icon.svg" alt="" width="56" height="56">
+    <h1>Parcela</h1>
+    <p id="host"></p>
+    <p id="connection" role="status">Checking this browser…</p>
+    <output aria-label="Comparison code" hidden></output>
+    <!-- login -->
+    <section id="pairing" aria-label="Pairing instructions" hidden>
+      <p>Run this in a terminal. Replace <code>HOST</code> with the name you use for SSH.</p>
+      <code>ssh -t HOST parcela ui --pair</code>
+      <p>Leave the terminal open. Check that the address matches the one above. Use your usual browser window. Anyone using this profile will be able to manage your projects.</p>
+      <!-- pair -->
+    </section>
+    <noscript>Enable JavaScript to open the dashboard.</noscript>
+  </main>
+</body>
+</html>

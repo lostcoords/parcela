@@ -102,6 +102,13 @@ async function visit(home, fixture, extra, multiple) {
     const signedIn = page.locator('[aria-label="Sign out"]').first();
     await signedIn.waitFor();
     assert.equal(logins, 1);
+    // Exercise the assets served by the compiled binary, including its CSP.
+    assert(await page.evaluate(async () => {
+      const [sans, mono] = await Promise.all([
+        document.fonts.load('14px Geist'), document.fonts.load('13px Plex')
+      ]);
+      return sans.length && mono.length && document.querySelector('#nav-projects').matches('.lc-button');
+    }));
     const [session] = await browser.cookies(origin);
     assert(session.name === '__Host-parcela-session' && session.domain === host);
     for (const address of [primary, shortcut]) {

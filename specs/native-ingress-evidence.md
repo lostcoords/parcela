@@ -21,6 +21,90 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Dashboard controls on 2026-12-28
+
+Apple silicon, native.9, protocol 12. The dashboard moved from
+`@lostcoords/ui` 0.30.0 to the local 0.31.0 build at `c892edc25387`.
+A clean build from that checkout and the frozen Bun lockfile reproduced
+the embedded HTML, CSS, fonts and notices byte for byte.
+
+- **B1, B3.** The dependency change alone produced identical Chromium
+  screenshots of Projects, Services and a failed restart review. After
+  adopting the kit icons, row buttons and outlined fields, all six
+  fixture service rows still measured 56 pixels at 1366 pixels wide.
+  Production control CSS grew from 56,874 to 56,959 bytes. Local colors
+  preserve the orange selection and navy actions. The kit checker still
+  flags the native dialog and clipboard handlers.
+- **B1.** In a 320 × 568 Chromium fixture the kit's focus and layout
+  assertions passed after a rejected restart review and after Back
+  returned to Restart. A rejected start submitted once, removed the
+  approval and focused Cancel. At the same size, a keyboard restart
+  from Logs received a simulated HTTP 409. Cancel took focus, Enter
+  returned focus to the log button and a retry required a new review.
+  Simulated composition events, including key code 229, preserved search
+  and worktree drafts. Physical keyboard input remains unverified.
+- **B1, B3.** Headless Chromium loaded both fonts and the generated navigation
+  controls from the compiled Rust HTTPS fixture. The single-account and
+  remembered-account shortcut checks passed with disposable profiles.
+- **B1, B3, B9.** Chromium and Brave passed the intercepted local and paired
+  dashboard fixtures, including pending routes, host-only addresses and
+  returning to filtered logs after a rejected restart review. Additional
+  Chromium checks used 48 synthetic services at nine widths from 320 to
+  1440 CSS pixels. Back preserved the log filter and scroll position. Late
+  responses could not replace the current logs or enable restart on a new
+  run. The Rust log reader rejected a stale checkout revision.
+- **B1, B3.** Chromium and WebKit kept the Projects and Services headings,
+  search, filters and content aligned at six widths from 320 to 1440 CSS
+  pixels. The disclosure stayed centered beside Logs when expanded.
+  Chromium checked 24 checkouts in 12 groups at 19 widths from 320 to
+  1440 pixels. Project names, checkout names and stacked URL text shared
+  the same left edge without horizontal page overflow. Only checkouts
+  within the same project retained an inset divider. At 320 and 1366
+  pixels, axe reported no violations on Projects, Services, Logs,
+  Settings, Issues or Browser access in light and dark mode.
+- **B1, partial.** The intercepted WebKit fixture passed local sign-in and
+  sent the expected Origin without a Referer on the registration request.
+  Playwright WebKit raised `DataCloneError` while storing the non-extractable
+  browser key in IndexedDB. Pairing stopped before approval. Chromium and
+  Brave completed the simulated registration and sign-in.
+- **B5, N2, N5.** `scripts/check` passed with Python 3.12 and a physical
+  `TMPDIR` (`cd "$TMPDIR" && pwd -P`). The default symlinked directory failed
+  SQLite's path checks and the system Python 3.9 lacked `Path.hardlink_to`.
+  The library had 356 passes and 12 ignored tests. One integration case was
+  ignored and one Python case skipped. `scripts/check-native` passed 27 HTTP
+  cases, 100 cycles with 302 acknowledged pings and SSE events, and the
+  withdrawal and revocation tests.
+
+### Tower pilot at `52dfc7374a06`
+
+The authorized pilot used a verified Linux x86-64 release-profile archive
+with `native-lan,native-tailnet`. Both accounts were idle before installation.
+
+- **B1, B3.** Headless Brave and Chromium on Tower signed in with temporary
+  local profiles, loaded both fonts and the kit navigation, switched between
+  Projects and Services and signed out. The project mark and action buttons
+  aligned with the filter bar at 320, 390, 1024 and 1376 CSS pixels. A Mac
+  fetched the existing private sign-in page over trusted HTTPS and received
+  the matching dashboard JavaScript, kit CSS and app CSS.
+- **B5, N2, N5.** Linux `scripts/check` passed with 483 library tests and
+  18 ignored. The 23 Python tests passed. `scripts/check-native` passed the
+  27 HTTP cases, 100 cycles and withdrawal and revocation checks. The
+  isolated HTTPS shortcut tests passed on both Linux and macOS.
+- **N8, N11, partial.** The upgrade from native.4 to native.9 retained both
+  enrollments, the policy, CA, loopback port 1443, device receipt and
+  browser approvals. Both accounts passed doctor. The CLI, issuer, edge
+  and boot-enabled user service reported native.9 with protocol 12. The
+  next installation plan had no changes.
+- **B1, partial.** A start review caught two missing saved tool directories.
+  After a database backup, an approved start inside the updated Wariwari
+  checkout refreshed the tool path. Both services ran at the previous local
+  origin. The home page and health check returned HTTP 200 over verified
+  HTTPS. Brave listed three jj workspaces, canceled a creation review,
+  switched service logs and returned from restart review to the same stream.
+
+The paired owner's return after this upgrade, actual workspace creation,
+restart, live sharing and the full release matrix remain unverified here.
+
 ## Dashboard shortcut on 2026-12-23
 
 Native.9, protocol 12. These are partial results.

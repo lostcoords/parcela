@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <!-- bootstrap -->
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Parcela</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div id="gate">
+    <img src="/icon.svg" alt="" width="56" height="56">
+    <h1>Parcela</h1>
+    <p id="connection" role="status">Connecting to your account…</p>
+    <noscript>The management dashboard requires JavaScript.</noscript>
+  </div>
+  <div id="dashboard" hidden>
+    <a class="skip" href="#heading">Skip to content</a>
+    <aside>
+      <header>
+        <img src="/icon.svg" alt="" width="32" height="32">
+        <strong>Parcela</strong>
+        <!-- menu -->
+      </header>
+      <div id="sidebar">
+        <nav aria-label="Dashboard"></nav>
+        <section id="shortcuts" aria-label="Project shortcuts" hidden></section>
+        <div id="identity"></div>
+      </div>
+    </aside>
+    <main>
+      <div id="network" role="alert" hidden></div>
+      <div class="page-title">
+        <h1 id="heading" tabindex="-1"></h1>
+        <div id="actions"></div>
+        <div id="toolbar" hidden></div>
+      </div>
+      <div id="content"></div>
+    </main>
+  </div>
+  <div id="notice" role="status"></div>
+  <dialog aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <!-- close -->
+    </div>
+    <div id="panel"></div>
+    <div id="failure" role="alert" hidden></div>
+    <footer></footer>
+  </dialog>
+  <!-- controls -->
+</body>
+</html>

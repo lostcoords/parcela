@@ -180,6 +180,31 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await checkWidths();
   assert.deepEqual(errors, []);
 
+  const phone = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 320, height: 568 } });
+  phone.setDefaultTimeout(5000);
+  await phone.route('**/*', serveBuild);
+  await phone.route('**/search.json', route => route.fulfill({ status: 503 }), { times: 1 });
+  await phone.goto('https://parcela.run/docs/cli');
+  const search = phone.locator('[data-slot=search-trigger]');
+  await phone.getByRole('banner').getByRole('link', { name: 'Docs', exact: true }).press('Tab');
+  assert.ok(await search.evaluate(el => el === document.activeElement));
+  await phone.keyboard.press('Enter');
+  const panel = phone.getByRole('dialog', { name: 'Search documentation' });
+  await panel.getByText('Search could not load. Type to retry.').waitFor();
+  const field = panel.getByRole('searchbox');
+  assert.ok(await field.evaluate(el => el === document.activeElement &&
+    getComputedStyle(el.parentElement).outlineStyle !== 'none'));
+  assert.equal(await panel.getByRole('link', { name: /Browse documentation/ }).getAttribute('href'), '/docs');
+  await field.fill('zzznomatch');
+  await panel.getByRole('paragraph').filter({ hasText: 'No results' }).waitFor();
+  await field.fill('shared machines');
+  await panel.locator('a[href="/docs/shared-machines"]').first().waitFor();
+  assert.equal(await panel.getByText('Browse documentation').count(), 0);
+  await phone.keyboard.press('Escape'); // Clear the query, then close search.
+  await phone.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
+  assert.ok(await search.evaluate(el => el === document.activeElement));
+
   const plain = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 320, height: 720 } });
   await plain.route('**/*', serveBuild);
   await plain.goto('https://parcela.run/');

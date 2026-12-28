@@ -15,8 +15,10 @@
   overflow-wrap: anywhere;
 }
 
-/* Keep wide Markdown tables inside the reading column on phones. */
+/* The first and last cells sit flush against the scrollport. Leave room for link outlines. */
 .docs-article table {
   display: block;
   overflow-x: auto;
+  padding-inline: var(--lc-focus-clearance);
+  scroll-padding-inline: var(--lc-focus-clearance);
 }

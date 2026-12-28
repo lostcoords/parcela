@@ -1,0 +1,20 @@
+{
+  "name": "parcela-dashboard",
+  "private": true,
+  "type": "module",
+  "workspaces": [".lostcoords-ui"],
+  "scripts": {
+    "kit": "../../../../../../lostcoords-ui/bin/build npm --output \"$PWD/.lostcoords-ui\" && bun install --frozen-lockfile --ignore-scripts",
+    "build": "NODE_ENV=production bun build.tsx && tailwindcss -i controls.source.css -o controls.css --minify",
+    "check": "tsc && lc-check --agents --check && lc-check --include '*.tsx' --include '*.html' --include '../*.css' --include '../*.js' --include 'controls.source.css'"
+  },
+  "devDependencies": {
+    "@fontsource-variable/geist": "6.0.0",
+    "@fontsource/ibm-plex-mono": "6.0.0",
+    "@lostcoords/ui": "workspace:0.31.0",
+    "@tailwindcss/cli": "4.3.5",
+    "@types/bun": "1.3.14",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2"
+  }
+}

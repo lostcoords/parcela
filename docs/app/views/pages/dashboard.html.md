@@ -16,15 +16,17 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 In **Projects**, choose a project to see its checkouts. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. The service count beside a running checkout takes you straight to its services.
 
-**Services** lists active runs across projects. Press `/` and enter a service name, process ID or port. Choose the checkout name above a result to see the full checkout. Choose **Services** in the heading to return to the filtered list.
+**Services** lists one row per service across active runs. Filter by status or press `/` and enter a service name, process ID or port. Check the **Checkout** column, then choose the project name in that row to open the checkout.
 
-A web service shows its local URL and, if you shared it, its LAN or Tailscale address. A worker without an HTTP server has no URL. To find a stopped checkout or an inactive address, search **Projects** by directory, hostname, workspace ID or run ID. Press `Esc` in the search box to clear the text.
+For a web service, expand **Connection details** with the chevron in its row. You'll see the local URL, available sharing controls and any LAN or Tailscale address. A worker without an HTTP server has no URL.
+
+To find a stopped checkout or an inactive address, search **Projects** by directory, hostname, workspace ID or run ID. Press `Esc` in the search box to clear the text.
 
 **Ready** means the app checks passed and the local HTTP routes are live. If one server fails, another in the same checkout can still have a working link. Check the path before using **Stop**.
 
 | You want to | Where to look |
 | --- | --- |
-| Open a local app | On the host, choose **Open** or **Copy URL** beside the running service. |
+| Open a local app | On the host, choose a linked port in **Services** to open the verified local HTTPS URL in a new tab. |
 | Find a checkout you haven't registered | Find a checkout in the same repository. Choose **Browse Git worktrees** or **Browse jj workspaces**. |
 | Match a run to your terminal | Open **Technical details** for the workspace and run IDs. |
 | Find the first failure | In **Issues**, open the affected checkout. Check **Logs** for that service. |
@@ -59,7 +61,9 @@ Starting a new run clears the previous logs. Save any output you need before sta
 
 ## Restart one service
 
-After fixing a problem, choose **Restart** beside the service if the button is available. The run supervisor checks its dependencies again. Other services can continue running.
+After fixing a problem, choose **Restart** beside the service or in **Logs** if the selected service supports it. Check the service and checkout before choosing **Restart service**. The run supervisor checks its dependencies again. Other services can continue running.
+
+If you opened the review from **Logs**, choose **Back** or press `Esc` to return without restarting. Your filter and scroll position stay in place. **Follow** stays paused.
 
 To apply edits to the manifest or private inputs, stop the run and review a new start. Repeating `parcela up` on a running checkout can return the saved plan.
 

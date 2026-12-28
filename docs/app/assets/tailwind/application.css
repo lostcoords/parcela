@@ -10,6 +10,12 @@
 @source "../../javascript/**/*.js";
 
 @import "../builds/tailwind/lostcoords_ui.css";
+@import "../builds/tailwind/lostcoords_ui_document.css";
+
+/* The search input has no outline of its own. Highlight the whole field. */
+.docs-search div:has(> input[type="search"]:focus-visible) {
+  @apply lc-focus-ring;
+}
 
 @theme {
   --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;

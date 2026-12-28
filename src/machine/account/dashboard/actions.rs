@@ -147,14 +147,32 @@ impl Agent {
 
     fn details(&self, path: &str) -> Result<Value> {
         let (id, action) = workspace(path)?;
-        let item = Catalog::open(&self.account, false)?.get(id)?;
-        if action == "logs" || action.starts_with("logs/") {
+        let catalog = Catalog::open(&self.account, false)?;
+        let item = catalog.get(id)?;
+        // A new run can replace the workspace's log files between browser
+        // polls. Bind dashboard reads to the revision the owner is viewing.
+        let logs = if let Some(rest) = action.strip_prefix("at/") {
+            let (revision, target) = rest.split_once('/').context("unknown_action")?;
+            ensure!(
+                revision == item.revision.to_string(),
+                "Checkout changed. Refresh logs."
+            );
+            target
+        } else {
+            action
+        };
+        if logs == "logs" || logs.starts_with("logs/") {
             private::existing_directory(&self.account.state().join("workspaces"))?;
-            return service_logs::read(
+            let result = service_logs::read(
                 &catalog::runtime(&self.account, id),
                 &item,
-                action.strip_prefix("logs/"),
+                logs.strip_prefix("logs/"),
+            )?;
+            ensure!(
+                catalog.get(id)?.revision == item.revision,
+                "Checkout changed. Refresh logs."
             );
+            return Ok(result);
         }
         match action {
             "plan" => plan::review(&self.account, &item),

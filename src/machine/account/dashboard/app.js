@@ -17,30 +17,6 @@
     issues: 'Issues',
     settings: 'Settings'
   };
-  const paths = {
-    projects: 'M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18',
-
-    services: 'M5 3h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM5 13h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2ZM7 7h.5M7 17h.5',
-    access: 'M3 17V5q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM3 8h18M7 5.5h.2M10 5.5h.2M10 14l2 2 4-5',
-    pulls: 'M5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5v8M5 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5V9q0-3-3-3h-3m3-3-3 3 3 3',
-    issues: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 7v6M12 17h.01',
-    settings: 'M3 6h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM3 12h11m4 0h3M14 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM3 18h6m4 0h8M9 18a2 2 0 1 0 4 0 2 2 0 0 0-4 0Z',
-    logout: 'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5',
-    branch: 'M6 3v13M6 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 8q0 8-10 9',
-    refresh: 'M3 11A9 9 0 0 1 18 5l2 3m0-5v5h-5m6 5a9 9 0 0 1-15 6l-2-3m0 5v-5h5',
-    plus: 'M12 4v16M4 12h16',
-    search: 'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
-    expand: 'M9 6l6 6-6 6',
-    open: 'M6 18 18 6M7 6h11v11',
-    logs: 'M4 6l6 6-6 6m9 0h7',
-    start: 'M6 4v16l14-8z',
-    stop: 'M5 5h14v14H5z',
-    close: 'M6 6l12 12M6 18 18 6',
-    check: 'M4 12l5 5L20 6',
-    menu: 'M3 6h18M3 12h18M3 18h18',
-    repo: 'M5 20V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h12v-4M9 7h6M9 11h4',
-    monitor: 'M3 4h18v13H3zM12 17v4M8 21h8'
-  };
   const dialog = $('dialog');
   const panel = $('#panel');
   const footer = $('footer');
@@ -59,18 +35,11 @@
   let revision = 0;
   let saving = false;
   let modal = 0;
+  let openerKey;
+  let syncLogs;
   let noticeTimer;
 
-  function icon(name) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.classList.add('icon', 'glyph-' + name);
-    const path = document.createElementNS(svg.namespaceURI, 'path');
-    path.setAttribute('d', paths[name]);
-    svg.append(path);
-    return svg;
-  }
+  const icon = name => control('icon-' + name);
 
   function element(tag, classes, ...children) {
     const node = document.createElement(tag);
@@ -81,23 +50,42 @@
 
   const div = (classes, ...items) => element('div', classes, ...items);
   const text = (value, classes) => element('span', classes, value);
-  const code = value => element('code', '', value);
+  // Let a long path wrap before its final component, including in review dialogs.
+  function code(value) {
+    if (typeof value !== 'string' || !value.startsWith('/')) return element('code', '', value);
+    const name = value.lastIndexOf('/') + 1;
+    return element('code', '', value.slice(0, name), element('wbr'), value.slice(name));
+  }
+
   const note = value => element('p', 'muted', value);
   const count = n => text(n, 'count');
   const noun = (n, singular) => `${n} ${singular}${n === 1 ? '' : 's'}`;
   const label = str => str ? str.charAt(0).toUpperCase() + str.slice(1).replaceAll('_', ' ') : 'Unknown';
   const clean = str => String(str).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '�');
 
-  function button(title, handler, { glyph, classes, only, key } = {}) {
-    const node = element('button', classes, glyph && icon(glyph), only ? null : title);
-    node.type = 'button';
+  function control(name) {
+    return $('#ui-' + name).content.firstElementChild.cloneNode(true);
+  }
+
+  function searchField(label) {
+    const input = control('search');
+    input.placeholder = label;
+    input.setAttribute('aria-label', label);
+    return input;
+  }
+
+  function button(title, handler, { variant = 'outline', glyph, classes, only, key } = {}) {
+    const node = control(variant);
+    if (classes) node.classList.add(classes);
+    if (glyph) node.append(icon(glyph));
+    if (!only) node.append(title);
     if (only) {
       node.classList.add('icon-only');
       node.setAttribute('aria-label', title);
       node.title = title;
     }
     if (key) node.dataset.key = key;
-    node.addEventListener('click', handler);
+    if (handler) node.addEventListener('click', handler);
     return node;
   }
 
@@ -139,7 +127,7 @@
     $('#notice').replaceChildren();
     $('#gate').hidden = false;
     const again = privateDevice
-      ? button('Open dashboard', () => location.replace('/sign-in'), { classes: 'primary' })
+      ? button('Open dashboard', () => location.replace('/sign-in'), { variant: 'primary' })
       : div('sign-in', 'Run ', code('parcela ui'), ' on this computer and open the one-use link here.');
     $('#connection').replaceChildren(message, again);
     document.title = 'Sign in · Parcela';
@@ -154,7 +142,9 @@
 
   async function api(path, body) {
     const options = {
-      credentials: 'same-origin', mode: 'same-origin', cache: 'no-store',
+      // Default fetch mode preserves Origin on no-referrer POSTs in WebKit.
+      // Root-relative URLs, connect-src 'self' and redirect: 'error' keep requests local.
+      credentials: 'same-origin', cache: 'no-store',
       referrerPolicy: 'no-referrer', redirect: 'error',
       signal: AbortSignal.any([session.signal, AbortSignal.timeout(body ? 120000 : 15000)])
     };
@@ -181,6 +171,9 @@
       const reason = typeof data?.error === 'string' ? data.error : '';
       // Never display arbitrary HTTP error pages, request data or credentials.
       if (path === '/login') throw new Error('This sign-in link could not be used.');
+      if (reason === 'plan_changed' || reason.startsWith('plan_changed:')) {
+        throw new Error('The project changed. Review the current commands and data settings before trying again.');
+      }
       const message = clean(reason).replaceAll(state?.csrf || '\0', '[hidden]').slice(0, 500);
       throw new Error(message || `Request failed (HTTP ${response.status}).`);
     }
@@ -221,8 +214,9 @@
       $('#gate').hidden = true;
       $('#dashboard').hidden = false;
       if (render) {
-        document.documentElement.dataset.theme = state.preferences.theme;
+        document.documentElement.dataset.theme = state.preferences.theme === 'auto' ? 'system' : state.preferences.theme;
         document.body.classList.toggle('compact', state.preferences.compact);
+        syncLogs?.();
         sidebar();
         if ((view === 'pulls' && !canOpenPulls()) ||
             (project && !state.workspaces.some(ws => ws.project === project))) navigate('projects');
@@ -310,7 +304,7 @@
     const nav = $('nav');
     if (!nav.childElementCount) {
       for (const [id, name] of Object.entries(views)) {
-        const item = button(name, () => navigate(id), { glyph: id });
+        const item = button(name, () => navigate(id), { glyph: id, variant: 'row' });
         item.id = 'nav-' + id;
         if (id === 'issues') item.append(count(0));
         nav.append(item);
@@ -323,11 +317,14 @@
     issues.hidden = !total;
     const shortcuts = $('#shortcuts');
     const focused = shortcuts.querySelector(':focus')?.dataset.project;
-    shortcuts.replaceChildren(element('h2', '', 'Your projects'));
-    for (const [id, items] of byProject(state.workspaces)) {
+    const groups = byProject(state.workspaces);
+    shortcuts.replaceChildren(element('h2', '', 'Your projects', text(groups.size)));
+    for (const [id, items] of groups) {
       const name = clean(id);
-      const link = button('', () => navigate('projects', id), { classes: 'quiet' });
-      link.append(projectMark(id), text(name, 'shortcut-name'), count(items.length));
+      const link = button('', () => navigate('projects', id), { variant: 'row' });
+      link.append(projectMark(id), text(name, 'shortcut-name'));
+      if (items.some(ws => hasIssue(ws) || failedService(ws))) link.append(text('', 'offline'));
+      link.append(count(items.length));
       link.dataset.project = id;
       link.title = name;
       link.setAttribute('aria-label', 'View ' + name + ' · ' + noun(items.length, 'checkout'));
@@ -337,12 +334,12 @@
     shortcuts.hidden = !state.workspaces.length;
     markCurrentProject();
     const { account, health } = state;
-    const edge = button('HTTPS edge', () => navigate('settings'), { classes: 'edge' });
+    const edge = button('HTTPS edge', () => navigate('settings'), { variant: 'row', classes: 'edge' });
     edge.prepend(text('', health.edge === 'connected' ? 'online' : 'offline'));
     edge.append(code(`:${health.port}`));
     edge.title = label(health.edge);
     edge.setAttribute('aria-label', 'HTTPS edge · ' + edge.title + ' · Port ' + health.port);
-    const logout = button('Sign out', signOut, { glyph: 'logout', only: true, classes: 'quiet' });
+    const logout = button('Sign out', signOut, { glyph: 'logout', only: true, variant: 'ghost' });
     $('#identity').replaceChildren(edge,
       div('profile', text(account.alias.slice(0, 2).toUpperCase(), 'avatar'),
         div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
@@ -357,7 +354,6 @@
 
   function menu(open) {
     $('#menu').setAttribute('aria-expanded', String(open));
-    $('#sidebar').classList.toggle('open', open);
   }
 
   function navigate(next, projectId = null, open = null, restore = null) {
@@ -372,7 +368,6 @@
     project = projectId;
     expanded = open;
     markCurrentProject();
-    $('#summary').textContent = '';
     query = restore?.search.trim().toLowerCase() || '';
     filter = restore?.filter || 'all';
     for (const item of $('nav').children) {
@@ -381,27 +376,25 @@
     }
     document.title = (project ? clean(project) : views[view]) + ' · Parcela';
     const heading = $('#heading');
+    const firstPage = !heading.hasChildNodes();
     heading.textContent = views[view];
     if (project) {
       const list = from?.view || 'projects';
-      const back = button(views[list], () => navigate(list, null, null, from), { classes: 'quiet breadcrumb' });
-      heading.replaceChildren(back, icon('expand'), text(clean(project)));
+      const back = button(views[list], () => navigate(list, null, null, from), { variant: 'ghost', classes: 'breadcrumb', glyph: 'expand' });
+      heading.replaceChildren(back, text(clean(project)));
     }
     const actions = $('#actions');
-    actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, classes: 'quiet' }));
+    actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, variant: 'ghost' }));
     if (view === 'projects') {
-      actions.append(button('Add checkout', addCheckout, { glyph: 'plus', classes: 'primary' }));
+      actions.prepend(button('Add checkout', addCheckout, { glyph: 'plus', variant: 'primary' }));
     }
     const toolbar = $('#toolbar');
+    toolbar.hidden = true;
     toolbar.replaceChildren();
     if (view === 'projects' || view === 'services') {
-      const search = element('input');
+      const search = searchField(view === 'services' ? 'Find a service or checkout' : 'Find a checkout or URL');
       search.id = 'search';
-      search.type = 'search';
       search.value = restore?.search || '';
-      search.placeholder = view === 'services' ? 'Find a service, checkout or port' : 'Find a checkout or URL';
-      search.autocomplete = 'off';
-      search.setAttribute('aria-label', search.placeholder);
       search.setAttribute('aria-keyshortcuts', '/');
       search.addEventListener('input', () => {
         query = search.value.trim().toLowerCase();
@@ -413,11 +406,14 @@
       const searchBox = element('label', 'search', icon('search'), search, element('kbd', '', '/'));
       filters.setAttribute('role', 'group');
       filters.setAttribute('aria-label', 'Filter by status');
-      toolbar.append(filters, searchBox);
+      const summary = text('', 'muted');
+      summary.id = 'summary';
+      summary.setAttribute('role', 'status');
+      toolbar.append(searchBox, div('filter-row', filters, summary));
       if (project) toolbar.append(checkoutSwitcher());
     }
     renderContent();
-    focusItem(restore?.focus);
+    if (!firstPage) focusItem(restore?.focus);
     window.scrollTo(0, restore?.scroll || 0);
     if (open && view === 'projects') {
       const selected = document.getElementById('checkout-' + open);
@@ -434,7 +430,7 @@
         filter = value;
         if (project) expanded = null;
         renderContent();
-      }, { key: 'filter-' + value });
+      }, { key: 'filter-' + value, variant: 'row' });
       item.append(count(n));
       item.setAttribute('aria-pressed', String(filter === value));
       list.append(item);
@@ -492,13 +488,13 @@
       element('pre', 'command', 'parcela status --worktrees'));
     if (!sources.length) {
       panel.append(instructions);
-      footer.replaceChildren(button('Done', closeDialog, { classes: 'primary' }));
+      footer.replaceChildren(button('Done', closeDialog, { variant: 'primary' }));
       return;
     }
     const actions = div('actions checkout-actions');
     const hint = note('');
     const source = sourcePicker(sources, ws => {
-      actions.replaceChildren(browseButton(ws, { classes: 'primary' }));
+      actions.replaceChildren(browseButton(ws, { variant: 'primary' }));
       hint.textContent = 'Browse to register an existing checkout. New environments stay stopped until you start them.';
       actions.append(newWorktreeButton(ws));
     });
@@ -517,14 +513,13 @@
 
   function projectMark(id) {
     const hash = Array.from(id).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0);
-    return element('span', 'mark tone-' + Math.abs(hash % 5), icon('repo'));
+    const marks = $('#ui-marks').content.children;
+    return element('span', 'mark tone-' + Math.abs(hash % 5), marks[Math.abs(hash % marks.length)].cloneNode(true));
   }
 
   function pathLabel(path) {
-    const name = path.lastIndexOf('/') + 1;
-    const label = text(path.slice(0, name), 'path');
-    if (name) label.append(element('wbr'));
-    label.append(path.slice(name));
+    const label = code(path);
+    label.className = 'path';
     return label;
   }
 
@@ -532,7 +527,7 @@
     const toggle = button('', () => {
       expanded = expanded === key ? null : key;
       renderContent();
-    }, { classes: 'disclosure', key: 'toggle-' + key });
+    }, { variant: 'row', classes: 'disclosure', key: 'toggle-' + key });
     toggle.append(icon('expand'), div('stack', element('strong', '', title), pathLabel(detail)));
     toggle.setAttribute('aria-expanded', String(expanded === key));
     toggle.title = detail;
@@ -694,7 +689,7 @@
     }
     if (!grouped.size) body.append(loading ? note('Checking reserved names…') : noResults());
     for (const [id, items] of grouped) {
-      const table = element('section', 'table');
+      const table = element('section', project ? 'table' : 'project-group');
       if (!project) table.append(projectHeader(id, items));
       for (const ws of items) {
         if (project && expanded && expanded !== ws.workspace) continue;
@@ -731,8 +726,7 @@
   }
 
   function projectHeader(id, items) {
-    const open = button(clean(id), () => navigate('projects', id), { classes: 'project-link', key: 'project-' + id });
-    open.append(icon('expand'));
+    const open = button(clean(id), () => navigate('projects', id), { variant: 'ghost', classes: 'project-link', key: 'project-' + id });
     const title = element('h2', '', projectMark(id), open, count(items.length));
     const header = div('project-head', title);
     const sources = items.filter(canRegisterSibling);
@@ -750,15 +744,16 @@
       const cancel = button('Cancel', closeDialog);
       panel.append(sourcePicker(sources, ws => {
         const action = create ? newWorktreeButton : browseButton;
-        footer.replaceChildren(cancel, action(ws, { classes: 'primary' }));
+        footer.replaceChildren(cancel, action(ws, { variant: 'primary' }));
       }));
     }
     const git = sources.every(ws => ws.vcs === 'git');
     const jj = sources.every(ws => ws.vcs === 'jj');
     const browse = button(git ? 'Worktrees' : jj ? 'Workspaces' : 'Checkouts', () => choose(false),
-      { classes: 'quiet', glyph: 'branch', key: 'browse-project-' + id });
-    const create = button(git ? 'New worktree' : jj ? 'New workspace' : 'New checkout', () => choose(true),
-      { glyph: 'plus', key: 'create-project-' + id });
+      { variant: 'ghost', glyph: 'branch', key: 'browse-project-' + id });
+    const label = git ? 'New worktree' : jj ? 'New workspace' : 'New checkout';
+    const create = button(label, () => choose(true),
+      { glyph: 'plus', only: true, classes: 'new-sibling', key: 'create-project-' + id });
     for (const action of [browse, create]) {
       action.setAttribute('aria-haspopup', 'dialog');
       action.setAttribute('aria-description', sources.length === 1 ? clean(sources[0].path) : clean(id));
@@ -768,7 +763,7 @@
   }
 
   function logButton(ws) {
-    const open = button('Logs', () => logs(ws), { glyph: 'logs', classes: 'quiet', key: 'logs-' + ws.workspace });
+    const open = button('Logs', () => logs(ws), { glyph: 'logs', variant: 'ghost', key: 'logs-' + ws.workspace });
     open.setAttribute('aria-description', clean(ws.path));
     open.setAttribute('aria-haspopup', 'dialog');
     return open;
@@ -816,7 +811,7 @@
     const actions = div('actions');
     if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
     if (retirementPending(ws)) {
-      actions.append(button('Finish retirement', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + key }));
+      actions.append(button('Finish retirement', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + key }));
     } else if (preparationPending(ws)) {
       actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
     } else if (canStart(ws)) {
@@ -834,7 +829,7 @@
       const size = serviceEntries(ws, local).length;
       if (size) {
         const jump = button(noun(size, 'service'), () => navigate('projects', ws.project, key),
-          { classes: 'quiet service-jump', key: 'services-' + key, glyph: 'services' });
+          { variant: 'ghost', classes: 'service-jump', key: 'services-' + key, glyph: 'services' });
         jump.setAttribute('aria-description', clean(ws.path));
         status.append(jump);
       }
@@ -902,7 +897,7 @@
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
       actions.append(button('Commands & data', () => review(ws, 'inspect'), { key: 'data-' + ws.workspace }));
     }
-    if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { classes: 'quiet danger', key: 'retire-' + ws.workspace }));
+    if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + ws.workspace }));
     if (actions.childElementCount) body.append(actions);
     const technical = more('technical-' + ws.workspace, 'Technical details');
     if (Object.keys(ws.ports || {}).length) {
@@ -1005,7 +1000,6 @@
     const entries = state.workspaces.filter(hasLiveRun).flatMap(ws => serviceEntries(ws, endpoints(ws)));
     $('#toolbar').hidden = !entries.length;
     if (!entries.length) {
-      $('#summary').textContent = '';
       return empty('No active services', 'Start a checkout to see its services here.',
         button('Browse projects', () => navigate('projects'), { glyph: 'projects' }), 'services');
     }
@@ -1019,65 +1013,94 @@
     if (!counts.has(filter)) filter = 'all';
     setFilters({ all: ['All', results.length],
       ...Object.fromEntries(Array.from(counts, ([key, n]) => [key, [label(key), n]])) });
-    const groups = new Map();
-    let total = 0;
-    for (const entry of results) {
-      if (filter !== 'all' && status(entry) !== filter) continue;
-      if (!groups.has(entry.ws)) groups.set(entry.ws, []);
-      groups.get(entry.ws).push(entry);
-      total++;
-    }
-    $('#summary').textContent = noun(total, 'service') + ' · ' + noun(groups.size, 'checkout');
-    if (!total) return noResults();
+    const selected = results.filter(entry => filter === 'all' || status(entry) === filter);
+    const checkouts = new Set(selected.map(entry => entry.ws));
+    $('#summary').textContent = noun(selected.length, 'service') + ' · ' + noun(checkouts.size, 'checkout');
+    if (!selected.length) return noResults();
 
-    const body = div('sections');
-    for (const [ws, items] of groups) {
+    // A stable sort preserves catalog order within each status group.
+    const problem = entry => ['exited', 'failed', 'unavailable'].includes(status(entry));
+    selected.sort((a, b) => Number(problem(b)) - Number(problem(a)));
+    const body = div('service-index');
+    const columns = div('columns', ...['Project', 'Checkout', 'Service', 'Status', 'Port / HTTPS'].map(name => text(name)));
+    columns.setAttribute('aria-hidden', 'true');
+    body.append(columns);
+    for (const { ws, name, service, ep } of selected) {
       const open = button('', () => navigate('projects', ws.project, ws.workspace),
-        { classes: 'project-link', key: 'checkout-link-' + ws.workspace });
-      open.append(text(clean(ws.project), 'muted'), icon('expand'), text(clean(ws.name)));
-      open.title = 'View checkout · ' + clean(ws.path);
-      const title = div('service-group', projectMark(ws.project),
-        div('stack', element('h2', '', open), pathLabel(clean(ws.path))), workspaceBadge(ws));
-      body.append(element('article', 'table service-checkout', title, serviceList(items)));
+        { variant: 'ghost', classes: 'project-link', key: 'checkout-link-' + ws.workspace + '-' + name });
+      open.append(projectMark(ws.project), text(clean(ws.project)));
+      const branch = div('branch', icon('branch'), code(clean(ws.name)));
+      open.title = branch.title = clean(ws.path);
+      open.setAttribute('aria-label', 'View checkout ' + clean(ws.project) + ' / ' + clean(ws.name));
+      body.append(element('article', 'service-entry', open, branch, serviceRow(ws, name, service, ep)));
     }
     return body;
   }
 
+  // A previous run can also have an ordinary service named teardown.
+  function logStream(ws, name) {
+    return ws.teardown && name === 'teardown' ? 'hooks_teardown' : name;
+  }
+
+  function canRestart(ws, service) {
+    return canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service?.restartable;
+  }
+
   function serviceRow(ws, name, service, ep) {
-    const header = div('service-head', code(clean(name)));
-    if (!service && hasLiveRun(ws)) header.append(badge('pending'));
+    const indexed = view === 'services';
+    const identity = div('service-name', code(clean(name)));
+    const status = div('process-state');
+    const header = div('service-head', identity, status);
+    if (!service && hasLiveRun(ws)) status.append(badge('pending'));
     if (service) {
       const detail = exitDetail(service);
-      header.append(badge(service.status));
-      if (ws.active && service.pid) header.append(text('PID ' + service.pid, 'service-pid'));
-      if (detail) header.append(text(detail, 'muted'));
+      status.append(badge(service.status));
+      if (ws.active && service.pid) identity.append(text('PID ' + service.pid, 'service-pid'));
+      if (detail) status.append(text(detail, 'muted'));
       if (ws.run && !preparationPending(ws)) {
-        const stream = ws.teardown && name === 'teardown' ? 'hooks_teardown' : name;
+        const stream = logStream(ws, name);
         const show = button('Logs', () => logs(ws, stream),
-          { glyph: 'logs', classes: 'quiet service-logs', key: 'service-logs-' + ws.run + '-' + name });
+          { glyph: 'logs', classes: 'service-logs', key: 'service-logs-' + ws.run + '-' + name });
         show.setAttribute('aria-label', 'View ' + clean(name) + ' logs');
         const actions = div('actions', show);
-        if (canStop(ws) && ws.checkout_state === 'verified' && !ws.release_pending && service.restartable) {
-          actions.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', key: 'restart-' + ws.run + '-' + name }));
+        if (canRestart(ws, service)) {
+          actions.append(button('Restart', () => restart(ws, service), { glyph: 'refresh', only: indexed, key: 'restart-' + ws.run + '-' + name }));
         }
         header.append(actions);
       }
     }
     const row = div('service', header);
+    if (indexed) {
+      const port = ep?.backend_port ?? ws.ports?.[name];
+      const url = ep && address(ws, ep);
+      const target = url ? appLink(url, 'visit-' + ep.hostname, port ?? 'Open') : code(port ?? '—');
+      if (url) target.setAttribute('aria-label', 'Open ' + url + ' in a new tab');
+      row.append(div('port', target, ep && privateDevice ? text('Host only', 'muted') : null));
+    }
     if (!ep) return row;
 
     const [share] = grantsFor(ws, ep);
-    const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, true));
-    row.append(local);
+    const connection = more('route-' + ep.hostname, 'Connection details');
+    const info = indexed ? div('route-info') : row;
+    if (indexed) {
+      if (share) status.append(text(networkName(share), 'count'));
+      if (ep.route !== 'published') status.append(text(label(ep.route), 'muted'));
+      const summary = connection.querySelector('summary');
+      summary.title = 'Connection details';
+      summary.setAttribute('aria-label', 'Connection details for ' + clean(name));
+      summary.replaceChildren(icon('expand'));
+      connection.append(info);
+    }
+    const local = div('address', div('audience', text(privateDevice && !indexed ? 'Host only' : 'Local'), badge(ep.route)), urlLabel(ws, ep, true));
+    info.append(local);
     if (share) {
       const shared = div('address', div('audience', text(networkName(share)), badge(shareState(share))),
         sharedApp(ws, share, true) || code(clean(share.url)));
-      row.append(shared);
+      info.append(shared);
     }
     const controls = shareButton(ws, ep);
-    if (controls) row.append(controls);
+    if (controls) info.append(controls);
 
-    const connection = more('route-' + ep.hostname, 'Connection details');
     connection.append(fields({
       Owner: clean(ws.account) + ' · ' + clean(ws.path),
       Application: applicationReady(ws, ep) ? 'Ready' : 'Readiness unconfirmed',
@@ -1216,7 +1239,11 @@
     if (visitor.code) values['Comparison code'] = code(clean(visitor.code));
     if (visitor.request_expires_in != null) values['Request ends'] = expiry(Date.now() / 1000 + visitor.request_expires_in);
     if (visitor.access_expires_in != null) values['Access ends'] = expiry(Date.now() / 1000 + visitor.access_expires_in);
-    if (visitor.state === 'active') values['Last app response'] = div('response', appResponse(visitor.last_app_response));
+    if (visitor.state === 'active') {
+      const response = div('', appResponse(visitor.last_app_response));
+      response.dataset.response = '';
+      values['Last app response'] = response;
+    }
     return fields(values);
   }
 
@@ -1226,7 +1253,7 @@
       const params = { run: ws.run, share: share.id, visitor: visitor.id, decision };
       actions.append(button(title, () => confirmAction(ws, title + '?', message, title, 'visitor',
         params, result, decision !== 'approve'),
-      { classes: decision === 'approve' ? 'primary' : 'quiet danger', key: decision + visitor.id }));
+      { variant: decision === 'approve' ? 'primary' : 'danger', key: decision + visitor.id }));
     };
     if (visitor.state === 'requested') {
       add('approve', 'Approve browser', 'Compare the code with the person requesting access. Approve only if both codes and the intended service match.', 'Browser approved');
@@ -1254,7 +1281,7 @@
       // controls in place so a live update cannot interrupt a revocation.
       if (card.signature === signature) {
         data.visitors.forEach((visitor, index) => {
-          const cell = card.children[index]?.querySelector('.response');
+          const cell = card.children[index]?.querySelector('[data-response]');
           if (cell) cell.replaceChildren(appResponse(visitor.last_app_response));
         });
         return;
@@ -1359,7 +1386,7 @@
     return button(end, () => confirmAction(ws, end + '?',
       'Remove this address and any browser approvals. The local service keeps running.',
       end, 'unshare', { run: ws.run, share: share.id }, 'Access ended', true),
-    { classes: 'quiet danger', key: 'end-' + share.id });
+    { variant: 'danger', key: 'end-' + share.id });
   }
 
   function deviceStatus(device) {
@@ -1383,7 +1410,7 @@
         panel.append(div('warning', icon('issues'), 'You are using this device. Revoking it will sign you out.'));
       }
       footer.append(button('Revoke device', () => save('/devices/revoke',
-        { approval: review.approval }, 'Device access revoked'), { classes: 'destructive' }));
+        { approval: review.approval }, 'Device access revoked'), { variant: 'destructive' }));
     } catch (error) {
       if (view === modal && state) fail(error);
     }
@@ -1423,7 +1450,7 @@
         const row = div('paired-device',
           div('device-name', code(clean(device.node)), text('Tailscale user ' + clean(device.user), 'muted')),
           div('actions', deviceStatus(device), button('Revoke', () => reviewDevice(device),
-            { classes: 'quiet danger', key: 'revoke-' + device.node })));
+            { variant: 'danger', key: 'revoke-' + device.node })));
         row.setAttribute('role', 'group');
         row.setAttribute('aria-label', 'Device ' + clean(device.node));
         devices.append(row);
@@ -1439,7 +1466,7 @@
     if ((state.capabilities.lan || state.capabilities.tailnet) && !entries.length) {
       cards.append(section('Share an application', icon('access'),
         note('Select a project and a running service. Each visitor needs your approval, even on the same network.'),
-        button('View projects', () => navigate('projects'), { glyph: 'projects', classes: 'primary' })));
+        button('View projects', () => navigate('projects'), { glyph: 'projects', variant: 'primary' })));
     }
     cards.append(section('This browser',
       fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
@@ -1504,7 +1531,7 @@
     if (sources.length) {
       page.prepend(section('Work on your own pull request',
         note('Create a stopped checkout from a trusted local revision. Parcela checks the full commit ID before creating the folder. Nothing is fetched or run.'),
-        button('Prepare PR checkout', () => pullCheckout(sources), { classes: 'primary', glyph: 'branch', key: 'prepare-pr' })));
+        button('Prepare PR checkout', () => pullCheckout(sources), { variant: 'primary', glyph: 'branch', key: 'prepare-pr' })));
     }
     return page;
   }
@@ -1532,17 +1559,11 @@
         check.disabled = false;
       }
     }, { glyph: 'branch' });
-    const number = element('input');
-    number.inputMode = 'numeric';
-    number.placeholder = '42';
-    number.autocomplete = 'off';
-    const commit = element('input');
-    commit.placeholder = 'Full commit ID';
-    commit.autocomplete = 'off';
-    commit.spellcheck = false;
+    const number = control('number');
+    const commit = control('commit');
     const next = button('Continue', () => {
       nameWorktree(source, { number: number.value, commit: commit.value.toLowerCase() });
-    }, { classes: 'primary' });
+    }, { variant: 'primary' });
     function validate() {
       next.disabled = !/^[1-9][0-9]{0,14}$/.test(number.value) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit.value);
     }
@@ -1622,7 +1643,7 @@
     for (const [title, value] of values) {
       const option = button(title, () => {
         if (value !== state.preferences[name]) save('/preferences', { ...state.preferences, [name]: value }, 'Preferences saved');
-      }, { key: name + '-' + value });
+      }, { key: name + '-' + value, variant: 'ghost' });
       option.setAttribute('aria-pressed', String(value === state.preferences[name]));
       group.append(option);
     }
@@ -1704,12 +1725,16 @@
 
   function openDialog(title, wide = false) {
     modal += 1;
+    syncLogs = null;
     $('#dialog-title').textContent = title;
     $('#failure').hidden = true;
     dialog.classList.toggle('wide', wide);
     panel.replaceChildren();
     footer.replaceChildren(button('Cancel', closeDialog));
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      openerKey = document.activeElement?.dataset.key;
+      dialog.showModal();
+    }
     $('#close').focus();
     panel.scrollTop = 0;
     return modal;
@@ -1718,7 +1743,10 @@
   function closeDialog() {
     if (saving) return;
     modal += 1;
+    syncLogs = null;
     dialog.close();
+    // A refresh can replace or remove the original trigger during review.
+    if (document.activeElement === document.body) focusItem(openerKey);
     panel.replaceChildren();
     footer.replaceChildren();
   }
@@ -1737,18 +1765,20 @@
     if (path === '/logout' && privateDevice) pauseFailed = !pauseAutomaticSignIn();
     revision++;
     const confirmation = dialog.open;
+    const submit = dialog.querySelector('button:focus');
     const buttons = confirmation ? dialog.querySelectorAll('button, input') : document.querySelectorAll('.options button');
     for (const node of buttons) node.disabled = true;
     if (confirmation) {
       $('#failure').hidden = true;
       dialog.setAttribute('aria-busy', 'true');
+      submit?.setAttribute('aria-busy', 'true');
     }
     let done = false;
     let result;
     try {
       result = await api(path, body);
       done = true;
-      // The agent has advanced this workspace's revision. Keep the dialog
+      // The user service has advanced this workspace's revision. Keep the dialog
       // busy through the state read so the next action uses the new revision.
       if (path !== '/logout') await refresh('saved');
     } catch (error) {
@@ -1756,8 +1786,10 @@
         if (confirmation) {
           // The result may already have committed. Require a fresh review
           // even when a timeout leaves the outcome unknown.
-          footer.replaceChildren(button('Cancel', closeDialog));
+          const cancel = button('Cancel', closeDialog);
+          footer.replaceChildren(cancel);
           fail(error);
+          cancel.focus({ preventScroll: true });
         } else notify(error.message);
       }
     } finally {
@@ -1765,6 +1797,7 @@
       $('#confirm-sign-out')?.removeAttribute('disabled');
       for (const node of buttons) node.disabled = false;
       dialog.removeAttribute('aria-busy');
+      submit?.removeAttribute('aria-busy');
     }
     if (session.signal.aborted) return;
     if (done && path === '/logout') return signIn('Signed out.');
@@ -1801,7 +1834,7 @@
   function signOut() {
     openDialog('Sign out of Parcela?');
     panel.append(note('Your applications will keep running after you sign out.'));
-    const confirm = button('Sign out', () => save('/logout', {}), { classes: 'primary' });
+    const confirm = button('Sign out', () => save('/logout', {}), { variant: 'primary' });
     confirm.id = 'confirm-sign-out';
     confirm.disabled = saving;
     footer.append(confirm);
@@ -1811,6 +1844,10 @@
   // review to the exact operation, run, arguments and workspace revision.
   async function prepare(ws, action, params, label, success, options, expectedCommit) {
     const view = modal;
+    const pending = button(label, null, options);
+    pending.disabled = true;
+    pending.setAttribute('aria-busy', 'true');
+    footer.append(pending);
     try {
       const review = await api(workspacePath(ws, 'prepare'), {
         revision: ws.revision, command: { action, params }
@@ -1874,14 +1911,15 @@
         }), note('These settings override project and service variables for every command. Values stay private.'));
       }
       if (!review.approval) throw new Error('Review the current state and try again.');
-      footer.append(button(label, () => save(workspacePath(ws, action),
+      pending.replaceWith(button(label, () => save(workspacePath(ws, action),
         { approval: review.approval }, success), options));
     } catch (error) {
       if (view !== modal || !state) return;
+      pending.remove();
       if (action === 'delete_worktree') {
         // Paired requests deliberately do not forward raw host diagnostics.
         // Give the owner a safe way back without reusing this approval.
-        panel.querySelector('.deletion').after(note(
+        panel.querySelector('#deletion').after(note(
           'The folder stays on disk. Check for edits, ignored files and other projects in this folder. ' +
           (ws.vcs === 'jj' ? 'Leave an empty jj working-copy commit. ' : 'Keep a branch or tag for detached commits. ') +
           'Git must be available on the host.'));
@@ -1900,7 +1938,7 @@
       ...(params.name ? { Snapshot: code(params.name) } : {}),
       ...(params.generation ? { Generation: params.generation } : {})
     }), note(description));
-    prepare(ws, action, params, confirm, success, { classes: danger ? 'destructive' : 'primary' }, expectedCommit);
+    prepare(ws, action, params, confirm, success, { variant: danger ? 'destructive' : 'primary' }, expectedCommit);
   }
 
   function stop(ws) {
@@ -1942,10 +1980,8 @@
     const { digest, declared } = plan;
     const title = restore ? 'Restore snapshot' : 'Save snapshot';
     openDialog(title);
-    const input = element('input');
+    const input = control('input');
     input.placeholder = 'Snapshot name';
-    input.autocomplete = 'off';
-    input.spellcheck = false;
     input.setAttribute('aria-label', 'Snapshot name');
     const submit = button('Review', () => {
       const name = input.value.trim();
@@ -1955,7 +1991,7 @@
         'Save the declared files and SQLite databases for this checkout.',
         title, restore ? 'restore' : 'snapshot', { digest, name }, restore ? 'Snapshot restored' : 'Snapshot saved');
       panel.append(dataDirectory(plan));
-    }, { classes: 'primary' });
+    }, { variant: 'primary' });
     panel.append(element('h3', '', 'Current snapshot policy'), policy(declared));
     const options = restore ? plan.data.restore_options || [] : [];
     const picker = element('select');
@@ -2011,7 +2047,7 @@
           'Run teardown', 'teardown', { digest: plan.digest, review: teardown.review }, 'Teardown requested', true);
         panel.append(dataDirectory(plan), fields({ 'Resource ID': code(resource.id) }),
           note('No services, ports or URLs are allocated. The hook cannot be retried from Parcela.'));
-      }, { classes: 'quiet danger' }));
+      }, { variant: 'danger' }));
     }
   }
 
@@ -2209,12 +2245,10 @@
     const name = jj ? 'Workspace name' : 'Worktree name';
     openDialog(jj ? 'New jj workspace' : 'New Git worktree');
     const source = fields({ 'Source checkout': code(clean(ws.path)) });
-    const input = element('input');
+    const input = control('input');
     if (pull) input.value = 'pr-' + pull.number;
     input.placeholder = 'signup';
     input.maxLength = 63;
-    input.autocomplete = 'off';
-    input.spellcheck = false;
     input.setAttribute('aria-label', name);
     const submit = button(jj ? 'Review workspace' : 'Review worktree', () => {
       const create = input.value.trim();
@@ -2224,13 +2258,13 @@
       confirmAction(ws, jj ? 'Create jj workspace?' : 'Create Git worktree?',
         effect + ' The new environment starts stopped. Review its commands before running it.',
         jj ? 'Create workspace' : 'Create worktree', 'worktree', { create }, jj ? 'Workspace created' : 'Worktree created', false, pull?.commit);
-    }, { classes: 'primary' });
+    }, { variant: 'primary' });
     submit.disabled = !pull;
     input.addEventListener('input', () => {
       submit.disabled = !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(input.value.trim());
     });
     input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing) return;
+      if (event.key !== 'Enter' || composing(event)) return;
       event.preventDefault();
       submit.click();
     });
@@ -2253,7 +2287,7 @@
     const current = openDialog(git ? 'Git worktrees' : 'jj workspaces', true);
     const refresh = button('Refresh list', load, { glyph: 'refresh' });
     footer.replaceChildren(refresh, button('Done', closeDialog));
-    if (canRegisterSibling(ws)) footer.append(newWorktreeButton(ws, { classes: 'primary' }));
+    if (canRegisterSibling(ws)) footer.append(newWorktreeButton(ws, { variant: 'primary' }));
     load();
 
     async function load() {
@@ -2263,11 +2297,8 @@
       try {
         const { worktrees, warning } = await inspect(ws, 'inspect-worktrees');
         if (current !== modal) return;
-        const search = element('input');
-        search.type = 'search';
-        search.autocomplete = 'off';
-        search.placeholder = git ? 'Find a branch, commit, path or ID' : 'Find a workspace, commit, path or ID';
-        search.setAttribute('aria-label', search.placeholder);
+        const search = searchField(git ? 'Find a branch, commit, path or ID' : 'Find a workspace, commit, path or ID');
+
         const count = text('', 'muted');
         count.setAttribute('aria-live', 'polite');
         const list = div('worktrees');
@@ -2349,7 +2380,7 @@
       Commit: code(commit)
     });
     details.className = 'removal-path';
-    panel.querySelector('.deletion').after(details);
+    panel.querySelector('#deletion').after(details);
   }
 
   function retirementReview(ws, plan, deleting) {
@@ -2361,8 +2392,8 @@
     const source = { verified: 'Verified', replaced: 'Replaced or redirected', missing: 'Missing' }[source_state];
     const list = items => items.length ? code(items.map(clean).join('\n')) : 'None recorded';
     panel.replaceChildren(
-      deleting ? div('warning deletion', icon('issues'),
-        'This deletes the entire worktree folder, even if your project uses only a subfolder. You cannot undo this in Parcela.')
+      deleting ? Object.assign(div('warning', icon('issues'),
+        'This deletes the entire worktree folder, even if your project uses only a subfolder. You cannot undo this in Parcela.'), { id: 'deletion' })
         : div('warning', icon('issues'), names_retired
           ? 'The local URLs have already been retired. Finish retirement to remove the registration from your dashboard.'
           : 'Removing this checkout ends its local URLs. Registering it again creates new URLs.'),
@@ -2441,7 +2472,7 @@
     if (deleting) return;
     panel.append(refreshRetirement(ws));
     if (canDeleteFolder(ws, plan)) {
-      footer.append(button('Review folder deletion', () => review(ws, 'delete_worktree'), { classes: 'quiet danger' }));
+      footer.append(button('Review folder deletion', () => review(ws, 'delete_worktree'), { variant: 'danger' }));
     }
   }
 
@@ -2468,10 +2499,10 @@
         if (deleting && !canDeleteFolder(ws, plan)) throw new Error('This folder can no longer be deleted from Parcela.');
         retirementReview(ws, plan, deleting);
         if (deleting) {
-          await prepare(ws, action, { digest }, 'Delete worktree and folder', 'Worktree and folder deleted', { classes: 'destructive' });
+          await prepare(ws, action, { digest }, 'Delete worktree and folder', 'Worktree and folder deleted', { variant: 'destructive' });
         } else {
           await prepare(ws, action, { digest }, retirementPending(ws) ? 'Finish retirement' : 'Remove from Parcela',
-            'Checkout removed', { classes: 'destructive' });
+            'Checkout removed', { variant: 'destructive' });
         }
         return;
       }
@@ -2492,7 +2523,7 @@
           code(clean(plan.compose_file)), ' and your private DOCKER_HOST before running ',
           code('parcela up'), '. Named volumes stay on the selected engine.'));
       } else if (ready) {
-        await prepare(ws, 'up', { digest }, 'Start environment', 'Start requested', { glyph: 'start', classes: 'primary' });
+        await prepare(ws, 'up', { digest }, 'Start environment', 'Start requested', { glyph: 'start', variant: 'primary' });
       }
     } catch (error) {
       if (id !== modal || !state) return;
@@ -2552,14 +2583,12 @@
   }
 
   async function logs(ws, requested = null) {
-    const id = openDialog('Logs · ' + clean(ws.name), true);
+    let id = openDialog('Logs · ' + clean(ws.project), true);
     $('#dialog-title').prepend(icon('logs'));
     const service = element('select');
     service.setAttribute('aria-label', 'Service');
-    const search = element('input');
-    search.type = 'search';
-    search.placeholder = 'Filter this page';
-    search.setAttribute('aria-label', search.placeholder);
+    const search = searchField('Filter this page');
+
     const lines = element('pre', 'log-output');
     lines.tabIndex = 0;
     lines.setAttribute('role', 'region');
@@ -2570,6 +2599,33 @@
     const previous = button('Older', () => move(page.older));
     const next = button('Newer', () => move(page.newer));
     const pages = div('log-pages', previous, position, next);
+    const process = div('process-state');
+    const reviewRestart = button('Restart', reviewSelected, { glyph: 'refresh', variant: 'primary' });
+    reviewRestart.hidden = true;
+    const currentRun = () => state?.workspaces.find(item => item.workspace === ws.workspace && item.run === ws.run);
+    const selected = run => run?.services?.find(item => logStream(run, item.name) === service.value);
+
+    function showProcess() {
+      const run = currentRun();
+      process.replaceChildren();
+      reviewRestart.hidden = true;
+      if (!run) {
+        // A state refresh can invalidate a read before its response arrives.
+        ++request;
+        setFollow(false);
+        service.disabled = follow.disabled = reload.disabled = pages.hidden = true;
+        fail(new Error('This run ended or changed. Close the logs and open the current checkout.'));
+        return;
+      }
+      if (!page) return;
+      const current = selected(run);
+      if (!current) return;
+      reviewRestart.hidden = !canRestart(run, current);
+      process.append(badge(current.status));
+      const detail = exitDetail(current);
+      if (detail) process.append(text(detail, 'muted'));
+    }
+
     const follow = button('Follow', () => {
       setFollow(!following);
       if (following) load(true);
@@ -2579,6 +2635,39 @@
     let missing, page, timer;
     let request = 0;
     let following = false;
+
+    function reviewSelected() {
+      if (id !== modal) return;
+      const run = currentRun();
+      const current = selected(run);
+      if (!run || !canRestart(run, current)) return showProcess();
+      // Keep the original log nodes. Fence both a late Follow result and a
+      // late approval if the operator returns to the log before it arrives.
+      setFollow(false);
+      ++request;
+      const scroll = lines.scrollTop;
+      const panelScroll = panel.scrollTop;
+      const content = [...panel.children];
+      const tools = [...footer.children];
+      const title = [...$('#dialog-title').childNodes];
+      restart(run, current);
+      const back = button('Back', () => {
+        id = ++modal;
+        $('#failure').hidden = true;
+        $('#dialog-title').replaceChildren(...title);
+        dialog.classList.add('wide');
+        panel.replaceChildren(...content);
+        footer.replaceChildren(...tools);
+        syncLogs = showProcess;
+        showProcess();
+        lines.scrollTop = scroll;
+        panel.scrollTop = panelScroll;
+        (reviewRestart.hidden ? done : reviewRestart).focus({ preventScroll: true });
+      });
+      back.id = 'back-to-logs';
+      footer.firstElementChild.replaceWith(back);
+      back.focus();
+    }
 
     function filterLogs(fromTop = false) {
       const term = search.value.toLowerCase();
@@ -2615,17 +2704,21 @@
 
     async function load(refresh, cursor = null, live = false) {
       clearTimeout(timer);
+      const run = currentRun();
+      if (!run) return showProcess();
       const turn = ++request;
       const ownsView = () => turn === request && id === modal && state;
       const current = () => ownsView() && (!live || following);
       const fromTop = !!cursor && cursor === page?.newer;
       $('#failure').hidden = true;
       if (!live) {
-        reload.disabled = search.disabled = pages.hidden = split.hidden = true;
+        page = null;
+        reviewRestart.hidden = reload.disabled = search.disabled = pages.hidden = split.hidden = true;
+        process.replaceChildren();
         lines.textContent = 'Loading…';
       }
       try {
-        const path = workspacePath(ws, 'logs');
+        const path = workspacePath(run, 'at/' + run.revision + '/logs');
         if (refresh) {
           const preferred = service.value || requested || (ws.teardown ? 'hooks_teardown' : failedService(ws)?.name);
           const list = await api(path).catch(error => {
@@ -2657,6 +2750,7 @@
         previous.disabled = !page.older;
         next.disabled = !page.newer;
         pages.hidden = page.pages <= 1;
+        showProcess();
         position.textContent = 'Page ' + page.page + ' of ' + page.pages;
         split.hidden = !page.continues_before && !page.continues_after;
         split.textContent = 'A long line continues across pages.';
@@ -2665,6 +2759,8 @@
         if (current()) {
           setFollow(false);
           page = null;
+          reviewRestart.hidden = true;
+          process.replaceChildren();
           lines.textContent = '';
           pages.hidden = split.hidden = true;
           fail(cursor ? new Error('This log page is unavailable. Refresh logs to see the latest output.') : error);
@@ -2684,8 +2780,10 @@
       if (following && lines.scrollTop + lines.clientHeight + 8 < lines.scrollHeight) setFollow(false);
     });
     dialog.addEventListener('close', () => clearTimeout(timer), { once: true });
-    panel.append(code(clean(ws.path)), div('log-tools', service, search, follow), partial, pages, split, lines);
-    footer.replaceChildren(reload, button('Done', closeDialog, { classes: 'primary' }));
+    panel.append(div('log-context', div('stack', element('strong', '', clean(ws.name)), code(clean(ws.path))), process), div('log-tools', service, search, follow), partial, pages, split, lines);
+    const done = button('Done', closeDialog);
+    footer.replaceChildren(reload, done, reviewRestart);
+    syncLogs = showProcess;
     await load(true);
   }
 
@@ -2693,13 +2791,17 @@
   $('#close').addEventListener('click', closeDialog);
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
-    closeDialog();
+    const back = $('#back-to-logs');
+    if (back) back.click();
+    else closeDialog();
   });
   $('#menu').prepend(icon('menu'));
-  $('#menu').addEventListener('click', () => menu(!$('#sidebar').classList.contains('open')));
+  $('#menu').addEventListener('click', () => menu($('#menu').getAttribute('aria-expanded') !== 'true'));
+  // WebKit can report key code 229 with isComposing false at the end of input.
+  const composing = event => event.isComposing || event.keyCode === 229;
   document.addEventListener('keydown', event => {
-    if (!state || dialog.open || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === 'Escape' && $('#sidebar').classList.contains('open')) {
+    if (composing(event) || !state || dialog.open || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === 'Escape' && $('#menu').getAttribute('aria-expanded') === 'true') {
       menu(false);
       $('#menu').focus();
     }

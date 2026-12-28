@@ -57,7 +57,9 @@
 
   function fetchOptions() {
     return {
-      mode: 'same-origin', credentials: 'same-origin',
+      // Default fetch mode preserves Origin on no-referrer POSTs in WebKit.
+      // Root-relative URLs, connect-src 'self' and redirect: 'error' keep requests local.
+      credentials: 'same-origin',
       cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
       signal: AbortSignal.any([tab.signal, AbortSignal.timeout(15000)])
     };

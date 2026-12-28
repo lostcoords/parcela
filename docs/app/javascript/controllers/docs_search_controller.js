@@ -11,7 +11,7 @@ const SEARCH = {
 
 // Fetch the index on first use. Only the newest query should update the dialog.
 export default class extends Controller {
-  static targets = ["group", "result"]
+  static targets = ["group", "result", "fallback"]
   static values = { url: String }
 
   async query(event) {
@@ -26,7 +26,8 @@ export default class extends Controller {
       await this.preparing
     } catch {
       this.preparing = null
-      if (this.latest === event.detail) results.textContent = "Search could not load. Type to retry."
+      // The kit hides a panel without result rows while the search field is empty.
+      if (this.latest === event.detail) results.replaceChildren(this.fallbackTarget.content.cloneNode(true))
       return
     }
     if (this.latest === event.detail) this.render()
