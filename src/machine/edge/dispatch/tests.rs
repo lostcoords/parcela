@@ -690,6 +690,30 @@ fn the_device_limit_and_untrusted_inventory_are_scoped_to_one_account() -> Resul
 }
 
 #[test]
+fn abandoned_replacement_detaches_only_an_exact_reviewed_digest() -> Result<()> {
+    let (_directory, registry) = fixture();
+    let account = connect(&registry, ALICE);
+    let peer = monitor(1);
+    let existing = activate(&account, &peer, 1);
+    let proposed = bind(ALICE, &peer, 2);
+    let stale = bind(ALICE, &peer, 3);
+
+    assert!(account.detach(&proposed, Some(&stale)).is_err());
+    assert_eq!(registry.lookup(NET, &peer)?, Some(ALICE));
+    let staged = Status {
+        binding: proposed.clone(),
+        active: false,
+        replacing: Some(existing.clone()),
+    };
+    assert!(account.reconcile(&[staged])? == [proposed.clone()]);
+    assert!(registry.lookup(NET, &peer).is_err());
+    assert!(account.detach(&proposed, Some(&existing))? == Some(peer.clone()));
+    assert_eq!(registry.lookup(NET, &peer)?, None);
+    assert!(account.detach(&proposed, Some(&existing))?.is_none());
+    Ok(())
+}
+
+#[test]
 fn interrupted_replacement_retires_both_digests_and_blocks_the_peer_until_deletion() -> Result<()> {
     let (dir, reg) = fixture();
     let alice = connect(&reg, ALICE);
@@ -863,7 +887,7 @@ fn a_lost_detach_reply_or_local_only_approval_keeps_other_devices_usable() -> Re
     assert!(alice.reconcile(&[inactive(), status(&survivor)])? == vec![retired.clone()]);
     assert!(reg.lookup(NET, &first).is_err());
     assert_eq!(reg.lookup(NET, &second)?, Some(ALICE));
-    assert!(alice.detach(&retired)? == Some(first.clone()));
+    assert!(alice.detach(&retired, None)? == Some(first.clone()));
     // The account died after the edge commit, before local deletion.
     drop(alice);
     let alice = reg.attach(ALICE, session())?;
@@ -872,15 +896,15 @@ fn a_lost_detach_reply_or_local_only_approval_keeps_other_devices_usable() -> Re
             .reconcile(&[inactive(), status(&survivor)])?
             .is_empty()
     );
-    assert!(alice.detach(&retired)?.is_none());
-    assert!(alice.detach(&bind(ALICE, &monitor(3), 3))?.is_none());
+    assert!(alice.detach(&retired, None)?.is_none());
+    assert!(alice.detach(&bind(ALICE, &monitor(3), 3), None)?.is_none());
     assert_eq!(reg.lookup(NET, &second)?, Some(ALICE));
     // Reassignment and stale callers cannot affect one another.
     let bob = connect(&reg, BOB);
     let next = activate(&bob, &first, 4);
-    assert!(alice.detach(&retired)?.is_none());
-    assert!(alice.detach(&next).is_err());
-    assert!(bob.detach(&bind(BOB, &first, 1)).is_err());
+    assert!(alice.detach(&retired, None)?.is_none());
+    assert!(alice.detach(&next, None).is_err());
+    assert!(bob.detach(&bind(BOB, &first, 1), None).is_err());
     assert_eq!(reg.lookup(NET, &first)?, Some(BOB));
     Ok(())
 }

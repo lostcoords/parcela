@@ -119,11 +119,11 @@ export function deviceBrowser(page, host, account) {
         }, invitation.code), 401);
         assert(!await sessionCookie());
         break;
-      case 'already-paired':
+      case 'already-approved':
         await visit('/sign-in#pair=' + invitation.link);
-        await page.getByText(/This device already has a dashboard approval/).waitFor();
-        assert.equal(await page.locator('#pair-recovery').getAttribute('open'), '');
-        assert(!await sessionCookie());
+        await signOut.waitFor();
+        await state();
+        assert(await sessionCookie());
         break;
       case 'pair': {
         if (page.url() === 'about:blank') await step('start');

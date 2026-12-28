@@ -232,9 +232,13 @@ impl Access {
         // suspended record. It can still be enumerated and removed on the
         // next attachment, without locking out other approved devices.
         Ok(state.account.delete(binding, |status| {
-            // This candidate never registers replacements in place. A
-            // partially replaced pair needs both bindings acknowledged.
-            status.replacing.is_none() && self.done(Check::Detach(status.binding.clone())).is_ok()
+            // The edge may still hold either exact binding after an
+            // interrupted replacement.
+            self.done(Check::Detach {
+                binding: status.binding.clone(),
+                previous: status.replacing.clone(),
+            })
+            .is_ok()
         })?)
     }
 
@@ -246,6 +250,13 @@ impl Access {
         match request {
             Request::Register { .. } => {
                 let challenge = account.agent().begin_registration(&peer)?;
+                Ok(Reply::Challenge {
+                    options: serde_json::to_value(challenge.options)?,
+                    cookie: challenge.set_cookie,
+                })
+            }
+            Request::Replace { previous } => {
+                let challenge = account.begin_replacement(&peer, previous)?;
                 Ok(Reply::Challenge {
                     options: serde_json::to_value(challenge.options)?,
                     cookie: challenge.set_cookie,

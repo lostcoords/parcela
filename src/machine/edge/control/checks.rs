@@ -24,6 +24,7 @@ impl Broker {
         account: &Account,
         id: Uuid,
         binding: &Binding,
+        previous: Option<&Binding>,
         activate: bool,
     ) -> Result<Answer> {
         let (_, proof) = self.current(account, id)?;
@@ -43,8 +44,19 @@ impl Broker {
             live.invitation = None;
             Ok(Answer::Done)
         } else {
+            ensure!(invite.previous.as_ref() == previous, UNAVAILABLE);
+            if let Some(old) = previous {
+                account.channel.verify(&proof, old)?;
+                account.channel.suspend(old)?;
+                let ticket = live.tickets.get_mut(&id).context(UNAVAILABLE)?;
+                ticket.sessions.clear();
+                ticket.login_challenge = None;
+                // Keep the selected ticket for this ceremony and close all
+                // connections using its earlier approval.
+                ticket.retired = watch::channel(()).0;
+            }
             Ok(Answer::Confirmed(
-                account.channel.stage(&proof, None, binding)?,
+                account.channel.stage(&proof, previous, binding)?,
             ))
         }
     }
@@ -76,6 +88,7 @@ impl Broker {
                     claims: Some(claims),
                     code_attempts: 0,
                     compared: false,
+                    previous: None,
                 });
                 Ok(Answer::Done)
             }
@@ -95,22 +108,24 @@ impl Broker {
                 Ok(Answer::Done)
             }
             Check::Current(id) => Ok(Answer::Current(self.current(account, id)?.0)),
-            Check::Stage { visitor, binding } => {
-                self.registration(account, visitor, &binding, false)
-            }
+            Check::Stage {
+                visitor,
+                binding,
+                previous,
+            } => self.registration(account, visitor, &binding, previous.as_ref(), false),
             Check::Activate { visitor, binding } => {
-                self.registration(account, visitor, &binding, true)
+                self.registration(account, visitor, &binding, None, true)
             }
             Check::Verify { visitor, binding } => {
                 let (_, proof) = self.current(account, visitor)?;
                 Ok(Answer::Confirmed(account.channel.verify(&proof, &binding)?))
             }
-            Check::Detach(binding) => {
+            Check::Detach { binding, previous } => {
                 // Serialize against both steps of registration. A dropped
                 // Stage request can leave a local-only pending credential.
                 // A lost Detach reply has the same safe retry semantics.
                 let mut live = self.live()?;
-                let released = account.channel.detach(&binding)?;
+                let released = account.channel.detach(&binding, previous.as_ref())?;
                 live.tickets.retain(|_, t| {
                     t.session != account.session || t.visitor.node != binding.node()
                 });

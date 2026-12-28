@@ -321,7 +321,22 @@ async function proof() {
   const after = await stat(publicFile, {bigint:true});
   assert.equal(saved.ino, after.ino);
   assert.equal(saved.mtimeNs, after.mtimeNs);
+  const [original] = (await owner('inventory')).edge;
+  await owner('invite');
+  const canceled = await post('bind', await challenge('register'));
+  await post('state');
+  await owner('confirm', {code:canceled.code + '0',expected:original}, false);
+  await post('state');
+  await owner('invite');
+  const replaced = await post('bind', await challenge('register'));
+  await post('state');
+  await owner('confirm', {code:replaced.code,expected:original});
+  await post('state', null, false);
+  await post('assert', await challenge('login'));
+  await post('state');
   const [old] = (await owner('inventory')).edge;
+  assert.notDeepEqual(old.digest, original.digest);
+  console.log('PASS existing browser remains signed in until owner confirms its replacement');
   await owner('suspend');
   await post('state', null, false);
   await restart(); // A suspended profile stays closed until its explicit replacement.

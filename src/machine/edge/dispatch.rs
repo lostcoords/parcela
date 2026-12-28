@@ -490,7 +490,11 @@ impl Channel {
     /// Durable local suspension comes first. Accept a retry after a lost
     /// detach reply or a local-only interrupted registration. Never change
     /// a replacement or reveal another account's ownership.
-    pub fn detach(&self, binding: &Binding) -> Result<Option<Monitor>> {
+    pub fn detach(&self, binding: &Binding, previous: Option<&Binding>) -> Result<Option<Monitor>> {
+        ensure!(
+            previous.is_none_or(|old| binding.replaces(old)),
+            "invalid_replacement"
+        );
         self.run(true, |db, p, channel| {
             ensure!(
                 binding.scope() == &p.scope(self.enrollment)?,
@@ -502,10 +506,13 @@ impl Channel {
             else {
                 return Ok(None);
             };
-            ensure!(slot.binding == *binding, "binding_changed");
-            db.suspend(p, binding)?;
+            ensure!(
+                slot.binding == *binding || previous == Some(&slot.binding),
+                "binding_changed"
+            );
+            db.suspend(p, &slot.binding)?;
             channel.pending.remove(binding.node());
-            db.unbind(p, binding)?;
+            db.unbind(p, &slot.binding)?;
             Ok(Some(slot.monitor))
         })
     }

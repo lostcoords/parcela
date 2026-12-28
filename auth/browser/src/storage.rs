@@ -38,7 +38,7 @@ impl Binding {
         })
     }
 
-    fn of(record: &Record) -> Self {
+    pub(super) fn of(record: &Record) -> Self {
         Self {
             scope: record.scope.clone(),
             user: record.user,
@@ -60,7 +60,7 @@ impl Binding {
         self.digest
     }
 
-    fn replaces(&self, old: &Self) -> bool {
+    pub fn replaces(&self, old: &Self) -> bool {
         self.scope == old.scope
             && self.node == old.node
             && self.user == old.user
@@ -374,6 +374,13 @@ impl Account {
         Ok(&self.store)
     }
 
+    pub fn begin_replacement(&mut self, peer: &Peer, previous: Binding) -> Result<Challenge> {
+        let store = self.checked_store()?;
+        let entry = &store.state.entries[store.state.index(&previous)?];
+        require(entry.phase != Phase::Staged && entry.replacing.is_none())?;
+        self.agent.begin_replacement(peer, previous)
+    }
+
     /// The edge must atomically compare expected (None means unoccupied),
     /// enforce uniqueness, check the guard at commit and echo the new binding.
     pub fn confirm(
@@ -384,9 +391,13 @@ impl Account {
         current: impl Fn() -> Option<Peer>,
         bind: impl FnOnce(Option<&Binding>, &Binding, &mut CommitGuard<'_>) -> Result<Binding>,
     ) -> Result<Binding> {
+        require(self.agent.review(&window)?.ok_or(Denied)?.previous == expected)?;
         let (record, approval) = self
             .agent
             .confirm(window, code, &current, |record, guard| {
+                if let Some(old) = expected {
+                    self.store.close(old, Suspension::Owner)?;
+                }
                 let next = self.store.stage(record, expected)?;
                 require(bind(expected, &next, guard)? == next)
             })?;

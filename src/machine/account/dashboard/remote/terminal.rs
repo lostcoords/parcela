@@ -30,6 +30,7 @@ enum Prompt {
         node: String,
         user: u64,
         code: String,
+        replacing: bool,
     },
     Paired,
     Closed,
@@ -75,7 +76,7 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
-    let Prompt::Compare { node, user, code } =
+    let Prompt::Compare { node, user, code, replacing } =
         timeout(Duration::from_secs(301), ipc::read(&mut stream))
             .await
             .context("No comparison arrived. Check the browser’s pairing message and start a fresh invitation.")?
@@ -92,6 +93,9 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         view.title(&identity),
         safe(&code)
     );
+    if replacing {
+        eprintln!("Approval replaces this device’s previous browser profile and signs it out.");
+    }
     eprint!("If both match, type the code to approve. Enter cancels. ");
     std::io::stderr().flush()?;
     // The account owns the deadline. Stop waiting for a human as soon
@@ -133,6 +137,13 @@ impl Access {
     fn confirm(&self, window: Window, code: String, cli: UnixStream) -> Result<UnixStream> {
         let mut state = self.credentials()?;
         let visitor = state.comparison.take().ok_or(Denied)?;
+        let previous = state
+            .account
+            .agent()
+            .review(&window)?
+            .ok_or(Denied)?
+            .previous
+            .cloned();
         let current = || {
             if !link::reusable(&cli) {
                 return None;
@@ -140,22 +151,23 @@ impl Access {
             let peer = self.current(&visitor)?;
             link::reusable(&cli).then_some(peer)
         };
-        let binding =
-            state
-                .account
-                .confirm(window, &code, None, current, |old, binding, guard| {
-                    if old.is_some() {
-                        return Err(Denied);
-                    }
-                    guard.check()?;
-                    match self.ask(Check::Stage {
-                        visitor: visitor.id,
-                        binding: binding.clone(),
-                    })? {
-                        Answer::Confirmed(accepted) => Ok(accepted),
-                        _ => Err(Denied),
-                    }
-                })?;
+        let binding = state.account.confirm(
+            window,
+            &code,
+            previous.as_ref(),
+            current,
+            |old, binding, guard| {
+                guard.check()?;
+                match self.ask(Check::Stage {
+                    visitor: visitor.id,
+                    binding: binding.clone(),
+                    previous: old.cloned(),
+                })? {
+                    Answer::Confirmed(accepted) => Ok(accepted),
+                    _ => Err(Denied),
+                }
+            },
+        )?;
         if current().is_none()
             || self
                 .done(Check::Activate {
@@ -167,6 +179,7 @@ impl Access {
             state.account.suspend(&binding, Suspension::Edge)?;
             bail!("uncertain_approval")
         }
+        self.prune(&mut state)?;
         Ok(cli)
     }
 
@@ -214,6 +227,7 @@ impl Access {
                         node: review.peer.node().into(),
                         user: review.peer.user(),
                         code: review.code.into(),
+                        replacing: review.previous.is_some(),
                     })
             } else {
                 None

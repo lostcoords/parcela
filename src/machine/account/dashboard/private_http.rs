@@ -87,7 +87,6 @@ fn answer(result: Outcome) -> Reply {
     let ok = |data: Value| reply(StatusCode::OK, JSON, data.to_string());
     match result {
         Outcome::Denied => expired(),
-        Outcome::AlreadyPaired => failure(StatusCode::CONFLICT, "already_paired"),
         Outcome::Failure => failure(
             StatusCode::CONFLICT,
             "Check the latest state and review your action again.",

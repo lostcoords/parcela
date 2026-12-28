@@ -108,6 +108,7 @@ struct Invitation {
     claims: Option<PairingClaims>,
     code_attempts: u8,
     compared: bool,
+    previous: Option<Binding>,
 }
 
 struct Ticket {
@@ -115,7 +116,8 @@ struct Ticket {
     verified: Authority,
     visitor: Visitor,
     retired: watch::Sender<()>,
-    challenge: Option<String>,
+    pairing_challenge: Option<String>,
+    login_challenge: Option<String>,
     sessions: VecDeque<String>,
 }
 
@@ -136,6 +138,15 @@ struct Live {
 }
 
 impl Live {
+    fn invited_account(&self) -> Result<Arc<Account>> {
+        let invite = self.invitation.as_ref().context(UNAVAILABLE)?;
+        self.accounts
+            .values()
+            .filter_map(Weak::upgrade)
+            .find(|account| account.session == invite.session && account.rpc.live())
+            .context(UNAVAILABLE)
+    }
+
     fn active(&self, session: Session) -> bool {
         self.accounts
             .values()
@@ -175,7 +186,12 @@ impl Live {
     }
 
     fn cancel(&mut self) -> Option<PeerId> {
-        let selected = self.invitation.take()?.selected?;
+        let invitation = self.invitation.take()?;
+        let selected = invitation.selected?;
+        if invitation.previous.is_some() {
+            self.tickets.get_mut(&selected)?.pairing_challenge = None;
+            return None;
+        }
         Some(self.tickets.remove(&selected)?.verified.binding)
     }
 }

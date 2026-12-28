@@ -8,7 +8,6 @@
   const output = document.querySelector('output');
   const tab = new AbortController();
   const denied = new Error();
-  const alreadyPaired = new Error();
   const autoOpen = 'parcela:auto-open';
   const pauseCookie = '__Host-parcela-paused';
   const opening = 'parcela:opening';
@@ -96,9 +95,6 @@
       body: JSON.stringify(value)
     });
     if (response.status === 401) throw denied;
-    if (step === 'register' && response.status === 409 && (await response.json()).error === 'already_paired') {
-      throw alreadyPaired;
-    }
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (!data || (step === 'assert' && data.ok !== true) ||
@@ -157,11 +153,18 @@
       // while we waited. Only a missing or expired session needs a proof.
       const result = await navigator.locks.request('parcela:device', { signal: tab.signal }, async () => {
         if (showIfPaused()) return;
-        if (step === 'login' && await hasSession()) return true;
+        if ((step === 'login' || keys) && await hasSession()) return true;
+        if (step === 'register' && keys) {
+          try {
+            return await prove('login');
+          } catch (error) {
+            if (error !== denied) throw error;
+          }
+        }
         return prove(step, claim);
       });
       if (!result || tab.signal.aborted) return;
-      if (step === 'register') {
+      if (step === 'register' && result.code) {
         show('Check the device, account and code in your terminal. If they match, type this code there. The dashboard opens automatically.',
           { code: result.code });
         return verify('login', { until: Date.now() + 300000 });
@@ -175,15 +178,11 @@
       location.replace('/');
     } catch (error) {
       if (tab.signal.aborted) return;
-      if (error === alreadyPaired) {
-        show('This device already has a dashboard approval. Open the approved browser profile or revoke its approval before pairing here.',
-          { login: Boolean(keys), pair: true });
-        byId('pair-recovery').open = true;
-      } else if (step === 'register') {
+      if (step === 'register') {
         show(error === denied
           ? 'Pairing was refused. Try the one-use link in your open terminal or start a fresh invitation.'
           : 'Pairing did not finish. Check Tailscale and your terminal, then retry.', { login: Boolean(keys), pair: true });
-      } else if (until && error === denied) {
+      } else if (until && (error === denied || error instanceof TypeError)) {
         setTimeout(() => verify('login', { until }), 2500);
       } else {
         show('Sign-in did not finish. Check Tailscale or use the pairing recovery steps below.',

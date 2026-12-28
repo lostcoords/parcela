@@ -248,7 +248,7 @@ class Terminal:
         self.proc.wait(timeout=12)
 
 
-def approve(browser, host, *, cancel=False, competing=False):
+def approve(browser, host, *, cancel=False, competing=False, replacing=False):
     login = browser.login
     with Terminal(login, menu=not cancel) as terminal:
         if not cancel:
@@ -264,6 +264,7 @@ def approve(browser, host, *, cancel=False, competing=False):
         code = browser.step("pair", invitation)
         identity = terminal.read("Enter cancels")
         assert code in identity and f"vm-peer-{browser.peer} (user {200+browser.peer})" in identity
+        assert ("Approval replaces this device" in identity) == replacing
         os.write(terminal.fd, b"wrong\n" if cancel else code.encode() + b"\n")
         assert (terminal.proc.wait(timeout=15) != 0) == cancel
     if not cancel:
@@ -315,10 +316,13 @@ def approvals(host):
         approve(alice, host)
         assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
         alice.step("logout")
-        with Browser("alice", host, 1) as clean, Terminal("alice") as terminal:
+        with Browser("alice", host, 1) as clean:
             clean.step("start")
-            clean.step("already-paired", terminal.invitation(host))
+            approve(clean, host, cancel=True, replacing=True)
+            clean.step("reject")
         alice.step("open")
+        with Terminal("alice") as terminal:
+            alice.step("already-approved", terminal.invitation(host))
         print("PASS sign-out survives a bookmark visit and a fresh Brave profile on the same peer needs approval")
         with Browser("bob", host, 2, saved=True) as bob:
             approve(bob, host)

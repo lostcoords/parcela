@@ -383,7 +383,14 @@ impl Database {
                 )?;
             }
             if !confirmed || slot.phase != Phase::Active {
-                closed.push(slot.binding);
+                // Report the local record to close when the account staged
+                // a replacement just before the edge closed its old slot.
+                let binding = local
+                    .iter()
+                    .find(|item| item.replacing.as_ref() == Some(&slot.binding))
+                    .map(|item| item.binding.clone())
+                    .unwrap_or(slot.binding);
+                closed.push(binding);
             }
         }
         tx.commit()?;

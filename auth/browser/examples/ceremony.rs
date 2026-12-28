@@ -150,7 +150,17 @@ impl Fixture {
                     },
                 )?;
             }
-            "register" => return Ok(challenge(agent.begin_registration(&peer)?)),
+            "register" => {
+                let options = match self
+                    .edge
+                    .iter()
+                    .find(|binding| binding.node() == peer.node())
+                {
+                    Some(previous) => self.account.begin_replacement(&peer, previous.clone())?,
+                    None => agent.begin_registration(&peer)?,
+                };
+                return Ok(challenge(options));
+            }
             "bind" => return Ok(json!({"code":agent.finish_registration(&peer,cookie,&body)?})),
             "login" => return Ok(challenge(agent.begin_login(&peer)?)),
             "assert" => {

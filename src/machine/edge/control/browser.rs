@@ -6,7 +6,7 @@ use crate::{ingress::Channel as Stream, machine::control::serve_https};
 
 #[derive(Clone, Copy)]
 enum Expected {
-    Challenge,
+    Challenge { pairing: bool },
     Compare,
     Login,
     Logout,
@@ -14,17 +14,6 @@ enum Expected {
 }
 
 const MAX_CODE_ATTEMPTS: u8 = 5;
-
-#[derive(Debug)]
-struct AlreadyPaired;
-
-impl std::fmt::Display for AlreadyPaired {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("device already has an approval for this account")
-    }
-}
-
-impl std::error::Error for AlreadyPaired {}
 
 impl Invitation {
     fn check_claim(&mut self, claim: &PairingClaim) -> Result<()> {
@@ -64,27 +53,39 @@ impl Ticket {
                 incarnation: verified.incarnation.get(),
             },
             retired: watch::channel(()).0,
-            challenge: None,
+            pairing_challenge: None,
+            login_challenge: None,
             sessions: VecDeque::new(),
         }
     }
 
     fn accept(&mut self, action: &Request) -> Result<Expected> {
         match action {
-            Request::Register { .. } | Request::Login => {
-                self.challenge = None;
-                Ok(Expected::Challenge)
+            Request::Register { .. } => {
+                self.pairing_challenge = None;
+                Ok(Expected::Challenge { pairing: true })
             }
-            Request::Prove { cookie, .. } | Request::Assert { cookie, .. } => {
-                let hash = digest(cookie.as_bytes());
-                ensure!(self.challenge.as_ref() == Some(&hash), UNAVAILABLE);
-                self.challenge = None;
-                Ok(if matches!(action, Request::Prove { .. }) {
-                    Expected::Compare
-                } else {
-                    Expected::Login
-                })
+            Request::Login => {
+                self.login_challenge = None;
+                Ok(Expected::Challenge { pairing: false })
             }
+            Request::Prove { cookie, .. } => {
+                ensure!(
+                    self.pairing_challenge.as_ref() == Some(&digest(cookie.as_bytes())),
+                    UNAVAILABLE
+                );
+                self.pairing_challenge = None;
+                Ok(Expected::Compare)
+            }
+            Request::Assert { cookie, .. } => {
+                ensure!(
+                    self.login_challenge.as_ref() == Some(&digest(cookie.as_bytes())),
+                    UNAVAILABLE
+                );
+                self.login_challenge = None;
+                Ok(Expected::Login)
+            }
+            Request::Replace { .. } => bail!(UNAVAILABLE),
             Request::Manage {
                 session,
                 path,
@@ -112,13 +113,18 @@ impl Ticket {
             | (Expected::Data, Reply::Data(_))
             | (Expected::Compare, Reply::Compare(_))
             | (Expected::Logout, Reply::SignedOut) => Ok(()),
-            (Expected::Challenge, Reply::Challenge { cookie, .. }) => {
+            (Expected::Challenge { pairing }, Reply::Challenge { cookie, .. }) => {
                 let token = cookie
                     .strip_prefix(parcela_browser::COOKIE)
                     .and_then(|v| v.strip_prefix('='))
                     .and_then(|v| v.split(';').next())
                     .context(UNAVAILABLE)?;
-                self.challenge = Some(digest(token.as_bytes()));
+                let challenge = if pairing {
+                    &mut self.pairing_challenge
+                } else {
+                    &mut self.login_challenge
+                };
+                *challenge = Some(digest(token.as_bytes()));
                 Ok(())
             }
             (Expected::Login, Reply::Session(secret)) => {
@@ -137,6 +143,7 @@ struct Target {
     account: Arc<Account>,
     visitor: Visitor,
     expected: Expected,
+    previous: Option<Binding>,
     revoked: watch::Receiver<()>,
 }
 
@@ -173,42 +180,60 @@ impl Broker {
         let owner = self
             .registry
             .lookup(&self.tailnet, &monitor(&verified.binding))?;
-        if let Request::Register { claim } = request {
-            let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
-            invite.check_claim(claim)?;
-            let session = invite.session;
-            if let Some(owner) = owner {
+        let mut previous = None;
+        let (account, id) = match (owner, request) {
+            (owner, Request::Register { claim }) => {
+                let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
+                invite.check_claim(claim)?;
+                let account = live.invited_account()?;
+                if let Some(owner) = owner {
+                    ensure!(
+                        live.accounts
+                            .get(&owner)
+                            .and_then(Weak::upgrade)
+                            .is_some_and(|approved| approved.session == account.session),
+                        UNAVAILABLE
+                    );
+                    previous = Some(
+                        account
+                            .channel
+                            .snapshot()?
+                            .into_iter()
+                            .find(|binding| {
+                                binding.node() == verified.binding.node
+                                    && binding.user() == verified.binding.user.get()
+                            })
+                            .context(UNAVAILABLE)?,
+                    );
+                }
+                // A retry can follow an unsuccessful login over the same
+                // HTTP/2 connection. Reuse that peer's existing ticket.
+                let id = if let Some(ticket) = live
+                    .tickets
+                    .values()
+                    .find(|t| t.session == account.session && t.verified == *verified)
+                {
+                    ticket.visitor.id
+                } else {
+                    let ticket = Ticket::new(account.session, verified);
+                    let id = ticket.visitor.id;
+                    live.tickets.insert(id, ticket);
+                    id
+                };
+                let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
+                invite.previous = previous.clone();
+                invite.select(id);
+                (account, id)
+            }
+            (owner, Request::Prove { .. }) => {
+                let invite = live.invitation.as_ref().context(UNAVAILABLE)?;
+                ensure!(!invite.compared, UNAVAILABLE);
+                let account = live.invited_account()?;
                 ensure!(
-                    live.accounts
-                        .get(&owner)
-                        .and_then(Weak::upgrade)
-                        .is_some_and(|account| account.session == session && account.rpc.live()),
+                    owner == invite.previous.as_ref().map(|old| old.scope().enrollment()),
                     UNAVAILABLE
                 );
-                return Err(AlreadyPaired.into());
-            }
-        }
-        let (account, id) = match (owner, request) {
-            (None, Request::Register { .. } | Request::Prove { .. }) => {
-                let invite = live.invitation.as_ref().context(UNAVAILABLE)?;
-                let account = live
-                    .accounts
-                    .values()
-                    .filter_map(Weak::upgrade)
-                    .find(|a| a.session == invite.session)
-                    .context(UNAVAILABLE)?;
-                let id = match (invite.selected, request) {
-                    (None, Request::Register { .. }) => {
-                        let ticket = Ticket::new(account.session, verified);
-                        let id = ticket.visitor.id;
-                        live.invitation.as_mut().context(UNAVAILABLE)?.select(id);
-                        live.tickets.insert(id, ticket);
-                        id
-                    }
-                    (Some(id), Request::Prove { .. }) if !invite.compared => id,
-                    _ => bail!(UNAVAILABLE),
-                };
-                (account, id)
+                (account, invite.selected.context(UNAVAILABLE)?)
             }
             (Some(owner), Request::Login | Request::Assert { .. } | Request::Manage { .. }) => {
                 let account = live
@@ -245,6 +270,7 @@ impl Broker {
             account,
             visitor: ticket.visitor.clone(),
             expected,
+            previous,
             revoked: ticket.retired.subscribe(),
         })
     }
@@ -290,6 +316,12 @@ impl Broker {
         .await???;
         let _work = target.account.limit.clone().try_acquire_owned()?;
         connection.pin(&target).await?;
+        let request = match &target.previous {
+            Some(previous) => Request::Replace {
+                previous: previous.clone(),
+            },
+            None => request,
+        };
         let message = Delivery::Browser {
             visitor: target.visitor.clone(),
             request,
@@ -327,11 +359,10 @@ impl Broker {
                 if broker.slot.current().is_none() {
                     return Reply::Denied;
                 }
-                match broker.browser(conn, authority, request).await {
-                    Ok(reply) => reply,
-                    Err(error) if error.is::<AlreadyPaired>() => Reply::AlreadyPaired,
-                    Err(_) => Reply::Denied,
-                }
+                broker
+                    .browser(conn, authority, request)
+                    .await
+                    .unwrap_or(Reply::Denied)
             }
         });
         let expiry = async {
@@ -368,6 +399,7 @@ mod tests {
                 claims: Some(PairingClaims { link, code }),
                 code_attempts: 0,
                 compared: false,
+                previous: None,
             },
             link,
             code,

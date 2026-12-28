@@ -2108,10 +2108,11 @@ try {
   assets.set('/sign-in', { ...home, body: await readFile(join(source, 'device.html'), 'utf8') });
   assets.set('/device.js', { ...assets.get('/app.js'), body: await readFile(join(source, 'device.js'), 'utf8') });
   const proofs = [];
-  const invite = 'a'.repeat(32);
+  let invite = 'a'.repeat(32);
   const otp = 'BCDFGHJK';
   let invitationOpen = true;
-  const ownerApproved = Promise.withResolvers();
+  let ownerApproved = Promise.withResolvers();
+  let staleProfile = false;
   await context.route(origin + '/api/device/*', async route => {
     const headers = route.request().headers();
     assert.equal(headers.origin, origin);
@@ -2125,11 +2126,14 @@ try {
       if (!invitationOpen || (link !== invite && code !== otp)) {
         return route.fulfill({ status: 401, json: { error: 'sign in again' } });
       }
-      if (code === otp) return route.fulfill({ status: 409, json: { error: 'already_paired' } });
       invitationOpen = false;
     }
     if (step === 'prove') return route.fulfill({ json: { code: '123456' } });
     if (step === 'assert') {
+      if (staleProfile) {
+        staleProfile = false;
+        return route.fulfill({ status: 401, json: { error: 'sign in again' } });
+      }
       await ownerApproved.promise;
       authenticated = true;
       state.csrf = 'session-' + (++sequence);
@@ -2171,13 +2175,9 @@ try {
   await page.getByText('Already paired this device?', { exact: true }).click();
   await page.getByLabel('Pairing code').fill('bcdf-ghjk');
   await page.locator('#pair').click();
-  await page.getByText(/This device already has a dashboard approval/).waitFor();
-  assert.equal(await page.locator('#pair-recovery').getAttribute('open'), '');
-  assert.deepEqual(proofs.splice(0), ['register']);
+  await page.locator('output').filter({ hasText: '123456' }).waitFor();
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
-  await page.goto(origin + '/sign-in#pair=' + invite);
-  await page.locator('output').filter({ hasText: '123456' }).waitFor();
   assert.equal(page.url(), origin + '/');
   assert(!authenticated);
   ownerApproved.resolve();
@@ -2185,10 +2185,29 @@ try {
   assert.deepEqual(proofs.splice(0), ['register', 'prove', 'login', 'assert']);
   const replay = await context.newPage();
   await replay.goto(origin + '/sign-in#pair=' + invite);
-  await replay.getByText(/Pairing was refused/).waitFor();
+  await signedIn(replay);
   assert.equal(replay.url(), origin + '/');
-  assert.deepEqual(proofs.splice(0), ['register']);
+  assert.deepEqual(proofs.splice(0), []);
+  authenticated = false;
+  await replay.goto(origin + '/sign-in#pair=' + invite);
+  await signedIn(replay);
+  assert.deepEqual(proofs.splice(0), ['login', 'assert']);
   await replay.close();
+
+  // A stale key needs an explicitly approved replacement. The current
+  // session remains closed until the terminal finishes the comparison.
+  authenticated = false;
+  staleProfile = true;
+  invite = 'c'.repeat(32);
+  invitationOpen = true;
+  ownerApproved = Promise.withResolvers();
+  await page.goto(origin + '/sign-in#pair=' + invite);
+  await page.locator('output').filter({ hasText: '123456' }).waitFor();
+  assert.equal(page.url(), origin + '/');
+  assert(!authenticated);
+  ownerApproved.resolve();
+  await signedIn(page);
+  assert.deepEqual(proofs.splice(0), ['login', 'assert', 'register', 'prove', 'login', 'assert']);
 
   // More restored tabs than the six attempts allowed for one peer.
   const siblings = await Promise.all(Array.from({ length: 7 }, () => context.newPage()));

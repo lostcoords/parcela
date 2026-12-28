@@ -29,13 +29,29 @@ impl Visitor {
 #[serde(deny_unknown_fields)]
 pub enum Check {
     Reconcile(Vec<Status>),
-    Invite { id: Uuid, claims: PairingClaims },
+    Invite {
+        id: Uuid,
+        claims: PairingClaims,
+    },
     Cancel(Uuid),
     Current(Uuid),
-    Stage { visitor: Uuid, binding: Binding },
-    Activate { visitor: Uuid, binding: Binding },
-    Verify { visitor: Uuid, binding: Binding },
-    Detach(Binding),
+    Stage {
+        visitor: Uuid,
+        binding: Binding,
+        previous: Option<Binding>,
+    },
+    Activate {
+        visitor: Uuid,
+        binding: Binding,
+    },
+    Verify {
+        visitor: Uuid,
+        binding: Binding,
+    },
+    Detach {
+        binding: Binding,
+        previous: Option<Binding>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,6 +69,9 @@ pub enum Answer {
 pub enum Request {
     Register {
         claim: PairingClaim,
+    },
+    Replace {
+        previous: Binding,
     },
     Prove {
         cookie: String,
@@ -142,7 +161,6 @@ pub enum Delivery {
 #[serde(deny_unknown_fields)]
 pub enum Reply {
     Denied,
-    AlreadyPaired,
     SignedOut,
     Failure,
     Done,

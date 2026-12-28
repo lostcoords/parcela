@@ -21,9 +21,12 @@ different browser on the same computer gets no dashboard session.
    and sends the claim only in its same-origin registration POST. The
    edge checks its digest before binding the invitation to a peer. A bad
    code leaves the link available. A successful claim consumes both methods.
-   A valid claim from a peer already approved by the inviting account opens
-   recovery instructions without consuming the invitation or changing its
-   existing approval.
+   An approved browser can open the dashboard with its existing session
+   or a fresh proof before claiming the invitation. For a fresh profile on
+   a peer already approved by the inviting account, the terminal names the
+   device and shows that confirmation replaces the previous profile. The
+   old credential stays active through review. The account and edge pin
+   its exact binding and suspend it during confirmed replacement.
    The browser creates a P-256 key pair and saves the non-extractable
    private key in IndexedDB at the dashboard origin. Its public key and
    signature go to the verifier.
@@ -63,7 +66,9 @@ that authority, revoke the device in **Browser access** or use
 `parcela ui --devices` and `parcela ui --revoke NODE`. An offline
 suspension closes access immediately and needs confirmation after
 reconnection. Clear site data only after revocation when possible.
-A new profile cannot replace an existing approval on its own.
+A new profile can replace an existing approval through the owner terminal.
+If replacement is interrupted after suspension, revoke the pending record
+and pair again. Another account cannot claim the same peer.
 
 The public record uses version 3. Older experimental credentials cannot
 authorize this flow. If an old installation has approvals, revoke them

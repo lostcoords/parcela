@@ -56,7 +56,7 @@ The administrator [enrolls the Linux server](https://github.com/lostcoords/parce
 
 The dashboard checks the browser and device again when a session expires. **Sign out** stops automatic sign-in. Choose **Open dashboard** to return. To end permission permanently, revoke the approval below.
 
-If site data was cleared or you are replacing the profile on the same device, run `parcela ui --devices` on the server. Verify the exact device, revoke its old approval, then pair again. A second device can be paired independently. To open an app on the Mac, request [separate access](/docs/sharing). **Host only** links open on the server.
+A pairing link opens the dashboard if the profile can still prove its approval. If site data was cleared or you want to use a fresh profile on the same device, pair there and review the replacement in SSH. Confirming signs the old profile out. A second device can be paired independently. To open an app on the Mac, request [separate access](/docs/sharing). **Host only** links open on the server.
 
 ## Remove a device
 
