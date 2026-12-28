@@ -5,6 +5,7 @@ pub mod wire;
 use parcela_browser::{Binding, Peer, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Only the edge issues these handles. The actual transport monitor,
@@ -28,7 +29,7 @@ impl Visitor {
 #[serde(deny_unknown_fields)]
 pub enum Check {
     Reconcile(Vec<Status>),
-    Invite(Uuid),
+    Invite { id: Uuid, claim: [u8; 32] },
     Cancel(Uuid),
     Current(Uuid),
     Stage { visitor: Uuid, binding: Binding },
@@ -50,7 +51,9 @@ pub enum Answer {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
-    Register,
+    Register {
+        claim: [u8; 32],
+    },
     Prove {
         cookie: String,
         body: String,
@@ -65,6 +68,12 @@ pub enum Request {
         path: String,
         post: Option<Post>,
     },
+}
+
+/// Only a digest crosses the dashboard control channel. The one-use code
+/// stays in the owner terminal and the browser's registration request.
+pub fn pairing_claim(code: Uuid) -> [u8; 32] {
+    Sha256::digest(code.as_bytes()).into()
 }
 
 #[derive(Serialize, Deserialize)]

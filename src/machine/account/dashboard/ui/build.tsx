@@ -53,7 +53,8 @@ await render("shell.html", "../index.html", {
 await render("pairing.html", "../device.html", {
   login: <LcButton id="login" hidden>Open dashboard</LcButton>,
   "ssh-target": <LcInput id="ssh-target" aria-labelledby="ssh-target-label" type="text" autocomplete="off" spellcheck="false" />,
-  pair: <LcButton id="pair" class="primary">Pair this browser</LcButton>
+  "pair-code": <LcInput id="pair-code" aria-labelledby="pair-code-label" type="password" autocomplete="off" required pattern="[A-Fa-f0-9]{32}" />,
+  pair: <LcButton id="pair" type="submit" class="primary">Pair this browser</LcButton>
 });
 
 const geist = "@fontsource-variable/geist";

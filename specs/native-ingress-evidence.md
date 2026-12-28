@@ -21,6 +21,42 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Tower development upgrade on 2026-12-28
+
+- **N8, N11, partial.** The owner authorized installing development
+  revision `6712326531c8` on Tower. Tower built an optimized Linux x86-64
+  executable with `native-lan,native-tailnet` from a verified source
+  export. The plan preserved the two enrollments, listeners, tailnet
+  policy and CA, and identified one active account. After stopping the
+  exact Wariwari run, the idle plan matched. The installed CLI, HTTPS
+  edge, issuer and user service matched the new binary digest
+  `3f4f0c577e35989b072d0db00f0346ffe34d66dfc3e298738dd8f4287062c282`.
+- **B1.** Wariwari restarted with its saved tools and its original
+  registration. The app and its readiness path returned HTTP 200 over
+  verified loopback HTTPS. The run reported no active shares.
+- **N12, partial.** The approved browser records matched the preflight.
+  The Mac fetched the new pairing form and exact script over trusted
+  private HTTPS. This upgrade did not exercise a new live approval or
+  a phone. The installed VM checks remain open.
+
+## One-use dashboard invitations on 2026-12-28
+
+- **B1, B3.** Chromium and Brave ran the intercepted private dashboard
+  fixture. An incorrect code left the invitation available. Opening the
+  link stripped the fragment, sent the claim in the registration POST,
+  waited for terminal approval and opened the dashboard. Reuse was
+  refused. The 320-pixel check covered the manual entry and recovery
+  controls. The documentation suite passed 24 tests.
+- **B5, N2, N5.** `scripts/check` passed on macOS and Linux x86-64.
+  The macOS `scripts/check-native` passed the 100-cycle test, 27 HTTP
+  cases, withdrawal and revocation.
+- **N12, partial.** Linux x86-64 `scripts/check-native --private` passed
+  610 library tests and the status schema check. The new tests covered
+  wrong, expired and reused claims and rejection of a registration body
+  without a valid code. The isolated `auth/browser/check --browser`
+  suite and the Linux synthetic `transport/tsnet/check --edge` passed.
+  This change has no live Tower, phone or installed VM pairing result.
+
 ## Dashboard onboarding on 2026-12-28
 
 - **B1, B3, B9.** Headless Chromium and Brave ran the intercepted Dashboard

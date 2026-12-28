@@ -114,8 +114,7 @@ class Browser:
 def approve(browser, host, reject):
     with Terminal("alice", menu=True) as terminal:
         terminal.choose(host, "p")
-        assert host in terminal.read("invitation expires")
-        code = browser.step("pair")
+        code = browser.step("pair", invitation=terminal.invitation(host))
         identity = terminal.read("Enter cancels")
         assert code in identity and "vm-peer-1 (user 201)" in identity
         os.write(terminal.fd, b"wrong\n" if reject else code.encode("ascii") + b"\n")

@@ -120,7 +120,7 @@ enum Command {
     #[cfg_attr(
         all(target_os = "linux", feature = "native-tailnet"),
         command(
-            after_help = "With private access enabled, ssh HOST parcela ui prints only the verified Tailscale address.\n\nRun ssh -t HOST parcela ui and type p to pair a browser or l for a local link. To go straight to pairing, run ssh -t HOST parcela ui --pair. Approve your Brave profile once, then open the bookmark in that profile."
+            after_help = "With private access enabled, ssh HOST parcela ui prints only the verified Tailscale address.\n\nRun ssh -t HOST parcela ui and type p to pair a browser or l for a local link. Run ssh -t HOST parcela ui --pair to get a one-use link and pairing code. Approve your browser once, then open the bookmark in that profile."
         )
     )]
     #[cfg_attr(

@@ -4,7 +4,7 @@
 use super::{JSON, Reply, allowed, asset, failure, reply, unique};
 use crate::{
     ingress::Channel,
-    machine::control::{Post, Reply as Outcome, Request as Action},
+    machine::control::{Post, Reply as Outcome, Request as Action, pairing_claim},
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::{
@@ -16,15 +16,30 @@ use hyper::{
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use parcela_browser::COOKIE;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, time::Duration};
 use tokio::time::timeout;
+use uuid::Uuid;
 
 const SESSION: &str = "__Host-parcela-dashboard";
 type Credential = Option<String>;
 
 fn token(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pairing {
+    code: Uuid,
+}
+
+fn register(body: &str) -> Option<Action> {
+    let Pairing { code } = serde_json::from_str(body).ok()?;
+    (!code.is_nil()).then(|| Action::Register {
+        claim: pairing_claim(code),
+    })
 }
 
 fn cookies(headers: &HeaderMap) -> Option<(Credential, Credential)> {
@@ -202,7 +217,10 @@ where
             return denied();
         }
         match (step, challenge) {
-            ("register", _) if body == "{}" => Action::Register,
+            ("register", _) => match register(&body) {
+                Some(action) => action,
+                None => return denied(),
+            },
             ("login", _) if body == "{}" => Action::Login,
             ("prove", Some(cookie)) => Action::Prove { cookie, body },
             ("assert", Some(cookie)) => Action::Assert { cookie, body },
@@ -281,6 +299,19 @@ mod tests {
                 .unwrap();
             assert_eq!(authority(&request, name), ok);
         }
+    }
+
+    #[test]
+    fn registration_requires_a_code_and_passes_only_its_digest() {
+        let code = Uuid::new_v4();
+        let body = json!({ "code": code, "account": "someone-else" }).to_string();
+        assert!(register("{}").is_none());
+        assert!(register(&body).is_none());
+        assert!(register(&json!({ "code": Uuid::nil() }).to_string()).is_none());
+        assert!(matches!(
+            register(&json!({ "code": code.simple().to_string() }).to_string()),
+            Some(Action::Register { claim }) if claim == pairing_claim(code)
+        ));
     }
 
     #[test]

@@ -244,7 +244,7 @@ impl Access {
         let peer = self.current(&visitor).ok_or(Denied)?;
         let account = &mut state.account;
         match request {
-            Request::Register => {
+            Request::Register { .. } => {
                 let challenge = account.agent().begin_registration(&peer)?;
                 Ok(Reply::Challenge {
                     options: serde_json::to_value(challenge.options)?,

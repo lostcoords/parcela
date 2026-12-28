@@ -20,7 +20,7 @@ export function deviceBrowser(page, host, account) {
   async function visit(path) {
     const response = await page.goto(origin + path, { waitUntil: 'commit' });
     assert.equal(response.status(), 200);
-    assert.equal(response.url(), origin + path);
+    assert.equal(response.url().split('#')[0], origin + path.split('#')[0]);
     assert.match(response.headers()['cache-control'], /no-store/);
   }
 
@@ -95,7 +95,7 @@ export function deviceBrowser(page, host, account) {
     await state();
   }
 
-  async function step(op) {
+  async function step(op, invitation) {
     switch (op) {
       case 'start':
         await visit('/');
@@ -106,13 +106,33 @@ export function deviceBrowser(page, host, account) {
         assert.equal((await get('/api/state')).status, 401);
         assert.deepEqual(proofs, []);
         break;
+      case 'wrong-invitation':
+        if (page.url() === 'about:blank') await step('start');
+        assert.equal(await page.evaluate(async () => {
+          const reply = await fetch('/api/device/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'device' },
+            body: JSON.stringify({ code: 'a'.repeat(32) }),
+            referrerPolicy: 'no-referrer'
+          });
+          return reply.status;
+        }), 401);
+        assert(!await sessionCookie());
+        break;
       case 'pair': {
         if (page.url() === 'about:blank') await step('start');
         proofs.length = 0;
-        await pair.click();
+        assert(/^[a-f0-9]{32}$/.test(invitation), 'expected an invitation code');
+        if (account === 'alice') {
+          await visit('/sign-in#pair=' + invitation);
+        } else {
+          await page.getByLabel('Pairing code').fill(invitation);
+          await pair.click();
+        }
         const output = page.locator('output');
         await output.waitFor();
         const code = await output.innerText();
+        assert.equal(new URL(page.url()).hash, '');
         assert(/^[a-zA-Z0-9 -]{4,32}$/.test(code));
         return code;
       }

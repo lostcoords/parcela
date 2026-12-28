@@ -1450,7 +1450,7 @@
     }));
     if (remote.ready) {
       dashboard.append(element('h3', '', 'Pair a browser'),
-        note('Run this command on the host, locally or over SSH. Open the HTTPS address in the browser you want to pair. Check the device and code before approving.'),
+        note('Run this command on the host, locally or over SSH. Open its one-use link in the browser you want to pair. Check the device and comparison code before approving.'),
         code('parcela ui --pair'));
     } else {
       dashboard.append(note({

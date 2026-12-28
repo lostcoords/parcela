@@ -2108,17 +2108,25 @@ try {
   assets.set('/sign-in', { ...home, body: await readFile(join(source, 'device.html'), 'utf8') });
   assets.set('/device.js', { ...assets.get('/app.js'), body: await readFile(join(source, 'device.js'), 'utf8') });
   const proofs = [];
-  let invitationOpen = false;
-  await context.route(origin + '/api/device/*', route => {
+  const invite = 'a'.repeat(32);
+  let invitationOpen = true;
+  const ownerApproved = Promise.withResolvers();
+  await context.route(origin + '/api/device/*', async route => {
     const headers = route.request().headers();
     assert.equal(headers.origin, origin);
     assert.equal(headers.referer, undefined);
     assert.equal(headers['x-csrf-token'], 'device');
     const step = new URL(route.request().url()).pathname.split('/').pop();
     proofs.push(step);
-    if (step === 'register' && !invitationOpen) return route.fulfill({ status: 401, json: { error: 'sign in again' } });
+    if (step === 'register') {
+      assert(!route.request().url().includes(invite));
+      const { code } = route.request().postDataJSON();
+      if (!invitationOpen || code !== invite) return route.fulfill({ status: 401, json: { error: 'sign in again' } });
+      invitationOpen = false;
+    }
     if (step === 'prove') return route.fulfill({ json: { code: '123456' } });
     if (step === 'assert') {
+      await ownerApproved.promise;
       authenticated = true;
       state.csrf = 'session-' + (++sequence);
       return route.fulfill({ json: { ok: true } });
@@ -2138,6 +2146,7 @@ try {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(origin + '/sign-in');
   await page.getByText(/This profile has no saved pairing/).waitFor();
+  await page.getByText('Get a pairing link or code', { exact: true }).click();
   const destination = page.getByLabel('SSH destination');
   await destination.fill('tower');
   await page.getByText('ssh -t tower parcela ui --pair', { exact: true }).waitFor();
@@ -2147,16 +2156,28 @@ try {
   await destination.fill('owner@tower.example');
   await page.getByText('ssh -t owner@tower.example parcela ui --pair', { exact: true }).waitFor();
   await page.locator('#pair').click();
+  assert.deepEqual(proofs, []);
+  await page.getByLabel('Pairing code').fill('b'.repeat(32));
+  await page.locator('#pair').click();
   await page.getByText(/Pairing was refused/).waitFor();
   await page.getByText('Already paired this device?', { exact: true }).click();
   await page.getByText('ssh owner@tower.example parcela ui --devices', { exact: true }).waitFor();
   await noOverflow();
   assert.deepEqual(proofs.splice(0), ['register']);
-  invitationOpen = true;
   await page.setViewportSize({ width: 1366, height: 900 });
-  await page.locator('#pair').click();
+  await page.goto(origin + '/sign-in#pair=' + invite);
+  await page.locator('output').filter({ hasText: '123456' }).waitFor();
+  assert.equal(page.url(), origin + '/');
+  assert(!authenticated);
+  ownerApproved.resolve();
   await signedIn(page);
   assert.deepEqual(proofs.splice(0), ['register', 'prove', 'login', 'assert']);
+  const replay = await context.newPage();
+  await replay.goto(origin + '/sign-in#pair=' + invite);
+  await replay.getByText(/Pairing was refused/).waitFor();
+  assert.equal(replay.url(), origin + '/');
+  assert.deepEqual(proofs.splice(0), ['register']);
+  await replay.close();
 
   // More restored tabs than the six attempts allowed for one peer.
   const siblings = await Promise.all(Array.from({ length: 7 }, () => context.newPage()));

@@ -19,18 +19,25 @@
     <output aria-label="Comparison code" hidden></output>
     <button class="lc-button lc-button--primary lc-button--md" data-slot="button" type="button" id="login" hidden="hidden">Open dashboard</button>
     <section id="pairing" aria-label="Pairing instructions" hidden>
-      <label id="ssh-target-label" for="ssh-target">SSH destination</label>
-      <input class="lc-input lc-input--outline lc-input--md" type="text" data-slot="input" id="ssh-target" autocomplete="off" spellcheck="false" aria-labelledby="ssh-target-label">
-      <code id="pair-command" hidden></code>
-      <p>Enter the SSH name you already use for this server, such as <code>tower</code>. If you are at the server, run <code>parcela ui --pair</code> there.</p>
-      <p>Run the command and leave the terminal open. Check that its dashboard address matches this page, then choose Pair this browser.</p>
+      <form id="pair-form">
+        <label id="pair-code-label" for="pair-code">Pairing code</label>
+        <input class="lc-input lc-input--outline lc-input--md" type="password" data-slot="input" id="pair-code" autocomplete="off" required="required" pattern="[A-Fa-f0-9]{32}" aria-labelledby="pair-code-label">
+        <button class="lc-button lc-button--primary lc-button--md primary" data-slot="button" type="submit" id="pair">Pair this browser</button>
+      </form>
+      <details>
+        <summary>Get a pairing link or code</summary>
+        <label id="ssh-target-label" for="ssh-target">SSH destination</label>
+        <input class="lc-input lc-input--outline lc-input--md" type="text" data-slot="input" id="ssh-target" autocomplete="off" spellcheck="false" aria-labelledby="ssh-target-label">
+        <code id="pair-command" hidden></code>
+        <p>Enter the name you already use for SSH, such as <code>tower</code>. On the host, run <code>parcela ui --pair</code>.</p>
+        <p>Keep the terminal open. Check that its dashboard address matches this page. Open its one-use link in this browser or paste its pairing code above.</p>
+      </details>
       <details>
         <summary>Already paired this device?</summary>
         <p>Try the original browser profile first. If its site data was cleared or you are switching profiles, list your approvals in the owner’s terminal.</p>
         <code id="devices-command">parcela ui --devices</code>
         <p>Check the exact device. To replace its approval, revoke it with <code>parcela ui --revoke NODE</code> on the server, then pair again.</p>
       </details>
-      <button class="lc-button lc-button--primary lc-button--md primary" data-slot="button" type="button" id="pair">Pair this browser</button>
     </section>
     <noscript>Enable JavaScript to open the dashboard.</noscript>
   </main>

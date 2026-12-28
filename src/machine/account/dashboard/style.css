@@ -97,11 +97,14 @@ main#gate p { text-wrap: balance }
   background: var(--active); padding: 10px 18px; border-radius: 10px;
 }
 #pairing {
-  display: grid; gap: 14px; text-align: left; padding: clamp(14px, 4vw, 20px); color: var(--detail);
+  display: grid; width: 100%; grid-template-columns: minmax(0, 1fr); gap: 14px; text-align: left; padding: clamp(14px, 4vw, 20px); color: var(--detail);
   background: var(--background); border: 1px solid var(--line); border-radius: 14px;
 }
 #pairing code { user-select: all }
-#pairing > code { background: var(--accent); color: var(--foreground); padding: max(10px, var(--lc-focus-clearance)); border-radius: 7px; white-space: pre; overflow: auto }
+#pair-form, #pairing details[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px }
+#pairing details[open] summary { margin-bottom: 8px }
+#devices-command { display: block; white-space: pre-wrap; overflow-wrap: anywhere }
+#pair-command { display: block; background: var(--accent); color: var(--foreground); padding: max(10px, var(--lc-focus-clearance)); border-radius: 7px; white-space: pre; overflow: auto }
 #pairing button, #login { min-height: 42px; font-size: 14px }
 #connection { color: var(--muted-foreground) }
 .sign-in { margin-top: 15px }

@@ -102,6 +102,7 @@ struct Invitation {
     id: Uuid,
     ends: u64,
     selected: Option<Uuid>,
+    claim: Option<[u8; 32]>,
     compared: bool,
 }
 

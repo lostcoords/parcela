@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pwd
 import pty
+import re
 import select
 import secrets
 import shutil
@@ -168,8 +169,9 @@ class Browser:
              "saved" if saved else "temporary"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/home/observer", text=True)
 
-    def step(self, op):
-        print(op, file=self.proc.stdin, flush=True)
+    def step(self, op, invitation=None):
+        message = op if invitation is None else f"{op} {invitation}"
+        print(message, file=self.proc.stdin, flush=True)
         assert select.select([self.proc.stdout], [], [], 24)[0], ("browser hung", self.login, op)
         data = self.proc.stdout.readline()
         assert data, ("browser exited", self.login, op)
@@ -214,6 +216,12 @@ class Terminal:
             assert len(buf) < 8192
         return buf.decode()
 
+    def invitation(self, host):
+        prompt = self.read("invitation expires")
+        match = re.search(rf"https://{re.escape(host)}/sign-in#pair=([0-9a-f]{{32}})", prompt)
+        assert match is not None, "missing one-use pairing link"
+        return match.group(1)
+
     def menu(self, host):
         menu = self.read("Enter to finish")
         assert "#login=" not in menu and ".localhost" not in menu
@@ -241,11 +249,13 @@ def approve(browser, host, *, cancel=False, competing=False):
     with Terminal(login, menu=not cancel) as terminal:
         if not cancel:
             terminal.choose(host, "p")
-        assert host in terminal.read("invitation expires")
+        invitation = terminal.invitation(host)
         if competing:
             with Terminal("bob") as second:
                 assert second.proc.wait(timeout=10) != 0
-        code = browser.step("pair")
+            with Browser("bob", host, 2) as second_browser:
+                second_browser.step("wrong-invitation")
+        code = browser.step("pair", invitation)
         identity = terminal.read("Enter cancels")
         assert code in identity and f"vm-peer-{browser.peer} (user {200+browser.peer})" in identity
         os.write(terminal.fd, b"wrong\n" if cancel else code.encode() + b"\n")
@@ -392,8 +402,7 @@ def reopen(host):
         offline = marker("offline-1")
         time.sleep(0.6)
         with Browser("alice", host, 3) as pending, Terminal("alice") as prompt:
-            prompt.read("invitation expires")
-            code = pending.step("pair")
+            code = pending.step("pair", prompt.invitation(host))
             assert code in prompt.read("Enter cancels")
             subprocess.run(["systemctl", "restart", "parcela-edge"], check=True, timeout=35)
             assert prompt.proc.wait(timeout=6) != 0

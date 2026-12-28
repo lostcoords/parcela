@@ -47,10 +47,10 @@ The administrator [enrolls the Linux server](https://github.com/lostcoords/parce
 
 **Use a profile you control.** Anyone who can use that unlocked profile can manage your projects. A different browser, profile or private window on the same Mac won’t inherit your approval.
 
-1. Open the private dashboard address in the browser you want to pair. Enter the name you already use for SSH, such as `tower`, and run the displayed command in your terminal. If you need the dashboard address first, run `ssh tower parcela ui` with your own SSH destination.
-2. Keep the terminal open. Compare its HTTPS address with the address in the browser and choose **Pair this browser**.
-3. Check the account, device and network identity in the terminal. Compare the code in Brave with the one in the terminal. If they match, type the code in the terminal and press Enter. To cancel, press Enter without a code. The invitation expires after five minutes.
-4. Bookmark the dashboard and close SSH. To find the address again, run `ssh HOST parcela ui`.
+1. Run `ssh -t tower parcela ui --pair` in your owner terminal, using the SSH destination for your server.
+2. Keep the terminal open and open its one-use link in the browser you want to pair. On another device, you can open the dashboard address and paste the terminal's pairing code. Keep the link and code private. The invitation expires after five minutes.
+3. Check the account, device and network identity in the terminal. Type the comparison code shown in your browser to approve that browser, or press Enter without a code to cancel.
+4. The dashboard opens automatically. Bookmark that address and close SSH. To find the address again, run `ssh HOST parcela ui`.
 
 ![Approve a browser over SSH once. Only that browser profile on the same device can reopen the dashboard. Visitors need their own app approval.](../diagrams/native-private.mmd)
 

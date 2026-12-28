@@ -1,6 +1,8 @@
 (() => {
   'use strict';
-  // No fragment, query parameter or local login ticket selects the owner.
+  // Clear the one-use claim before making requests or changing pages.
+  // The owner is still selected by the protected terminal's live channel.
+  let invitation = /^#pair=([a-f0-9]{32})$/i.exec(location.hash)?.[1];
   history.replaceState(null, '', '/');
   const byId = id => document.getElementById(id);
   const output = document.querySelector('output');
@@ -12,6 +14,7 @@
   const sshTarget = byId('ssh-target');
   const pairCommand = byId('pair-command');
   const devicesCommand = byId('devices-command');
+  const pairCode = byId('pair-code');
   let keys;
   byId('host').textContent = location.host;
 
@@ -104,8 +107,8 @@
       .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   }
 
-  async function prove(step) {
-    const { challenge } = await request(step, {});
+  async function prove(step, code) {
+    const { challenge } = await request(step, step === 'register' ? { code } : {});
     if (typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) throw new Error();
     if (step === 'register') {
       const pair = await crypto.subtle.generateKey(
@@ -137,7 +140,7 @@
     return true;
   }
 
-  async function verify(step, until = 0) {
+  async function verify(step, { until = 0, code } = {}) {
     if (tab.signal.aborted) return;
     if (until && Date.now() >= until) {
       show('Approval timed out. If you already approved this browser, open the dashboard. Otherwise start a new pairing.',
@@ -151,13 +154,13 @@
       const result = await navigator.locks.request('parcela:device', { signal: tab.signal }, async () => {
         if (showIfPaused()) return;
         if (step === 'login' && await hasSession()) return true;
-        return prove(step);
+        return prove(step, code);
       });
       if (!result || tab.signal.aborted) return;
       if (step === 'register') {
         show('Check the device, account and code in your terminal. If they match, type this code there. The dashboard opens automatically.',
           { code: result.code });
-        return verify('login', Date.now() + 300000);
+        return verify('login', { until: Date.now() + 300000 });
       }
       // Stop after one redirect if the new cookie cannot open a session.
       try {
@@ -170,10 +173,10 @@
       if (tab.signal.aborted) return;
       if (step === 'register') {
         show(error === denied
-          ? 'Pairing was refused. Open a fresh invitation in your terminal. If this device already has an approval, see the steps below.'
-          : 'Pairing could not reach the dashboard. Check Tailscale and your terminal, then retry.', { pair: true });
+          ? 'Pairing was refused. Check the code and the open terminal, or start a fresh invitation.'
+          : 'Pairing did not finish. Check Tailscale and your terminal, then retry.', { login: Boolean(keys), pair: true });
       } else if (until && error === denied) {
-        setTimeout(() => verify('login', until), 2500);
+        setTimeout(() => verify('login', { until }), 2500);
       } else {
         show('Sign-in did not finish. Check Tailscale or use the pairing recovery steps below.',
           { login: true, pair: true });
@@ -181,7 +184,7 @@
     }
   }
 
-  function openFromClick(step) {
+  function openWithConsent(step, code) {
     try {
       if (localStorage.getItem(autoOpen) !== '1') localStorage.setItem(autoOpen, '1');
       if (document.cookie.split('; ').includes(pauseCookie + '=1')) {
@@ -190,7 +193,7 @@
     } catch {
       return storageUnavailable();
     }
-    verify(step);
+    verify(step, { code });
   }
 
   async function start() {
@@ -198,6 +201,12 @@
       keys = await browserKeys();
       const interrupted = sessionStorage.getItem(opening);
       sessionStorage.removeItem(opening);
+      if (invitation) {
+        const code = invitation;
+        invitation = undefined;
+        openWithConsent('register', code);
+        return;
+      }
       if (!keys) {
         show('This profile has no saved pairing. If you used this dashboard before, open it in your original browser profile.', { pair: true });
         return;
@@ -213,8 +222,13 @@
     }
   }
 
-  byId('login').addEventListener('click', () => openFromClick('login'));
-  byId('pair').addEventListener('click', () => openFromClick('register'));
+  byId('login').addEventListener('click', () => openWithConsent('login'));
+  byId('pair-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const code = pairCode.value;
+    pairCode.value = '';
+    openWithConsent('register', code);
+  });
   window.addEventListener('storage', event => {
     if (event.key === null || (event.key === autoOpen && event.newValue !== '1')) {
       tab.abort();

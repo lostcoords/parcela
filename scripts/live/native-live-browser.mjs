@@ -41,7 +41,7 @@ async function profile(name) {
   return browser;
 }
 
-async function step({ action, host }) {
+async function step({ action, host, invitation }) {
   if (action === 'connect') {
     assert(!dashboard && /^parcela-[a-z2-7]{16}(-[0-9]+)?[.][a-z0-9.-]+[.]ts[.]net$/.test(host));
     fixture?.site(host);
@@ -68,7 +68,7 @@ async function step({ action, host }) {
       assert(fixture);
       return fixture.resume(site);
     default:
-      return dashboard.step(action);
+      return dashboard.step(action, invitation);
   }
 }
 

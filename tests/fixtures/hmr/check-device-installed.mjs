@@ -135,10 +135,11 @@ try {
   }
 
   input = createInterface({ input: process.stdin });
-  for await (const op of input) {
+  for await (const message of input) {
+    const [op, invitation] = message.split(' ');
     const run = op === 'restore-tabs' ? restoreTabs : op === 'revoke-other' ? revokeOther :
       op.startsWith('git-') ? worktree : op.startsWith('app-') && application ? application : step;
-    console.log(JSON.stringify(await run(op)));
+    console.log(JSON.stringify(await run(op, invitation)));
   }
 } catch (error) {
   // Never include transport data, profile material, cookies or comparison codes.

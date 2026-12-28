@@ -12,15 +12,18 @@ different browser on the same computer gets no dashboard session.
 1. Open `ssh -t HOST parcela ui --pair` in a trusted terminal. The
    [user service](../src/machine/account/dashboard/remote/terminal.rs)
    reserves one invitation on the protected owner socket. It expires after
-   five minutes or when the terminal disconnects.
-2. In a regular browser profile, open the exact address and choose
-   **Pair this browser**. The browser creates a P-256 key pair. It stores
-   the pair in IndexedDB at this origin with a
-   [non-extractable private key](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable).
-   The public key and [signature](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign)
-   go to the verifier. No browser field selects the OS login or network peer.
-3. Compare the hostname, account, network identity and code before typing
-   the code in the terminal. Enter without a code cancels. The code has no
+   five minutes or when the terminal disconnects. The terminal prints a
+   private one-use link and the same claim as a pasteable pairing code.
+2. Open the link in the intended profile or enter the pairing code at
+   the exact dashboard address. The page removes the fragment immediately
+   and sends the claim only in its same-origin registration POST. The
+   edge checks its digest before binding the invitation to a peer. A bad
+   code leaves the invitation available. A successful claim consumes it.
+   The browser creates a P-256 key pair and saves the non-extractable
+   private key in IndexedDB at the dashboard origin. Its public key and
+   signature go to the verifier.
+3. Compare the hostname, account, network identity and comparison code before typing
+   that code in the terminal. Enter without a code cancels. The code has no
    authority outside this specific terminal and pending comparison.
 4. The [account verifier](../auth/browser) stores the public key and the
    account-specific binding under `browsers` in its private state. The

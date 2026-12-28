@@ -19,11 +19,12 @@ account or device registry to bypass a refusal.
 ## Pair a control browser
 
 From the Mac, run `ssh -t tower parcela ui --pair` as the enrolled owner.
-Open the printed HTTPS address in the Brave profile you want to use.
-Choose **Pair this browser**. Check the account, hostname, peer and user
-ID in SSH. Verify that both codes match, then type the code in the
-terminal. Press Enter without a code to cancel. The invitation lasts
-five minutes. Close SSH once approval finishes.
+Open the one-use link in the Brave profile you want to use. On another
+device, you can open the dashboard address and paste the pairing code
+instead. Keep the link and pairing code private. Check the account,
+hostname, peer and user ID in SSH. Type the comparison code shown in
+your browser into the terminal. Press Enter without a code to cancel.
+The invitation lasts five minutes. When the dashboard opens, close SSH.
 
 Bookmark the dashboard address. The same profile on that Mac can now
 open it directly. A fresh session still requires [proof from the approved

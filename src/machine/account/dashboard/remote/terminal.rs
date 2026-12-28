@@ -1,9 +1,13 @@
 //! Only this operation on the private CLI socket owns a pairing window.
 //! Approval requires the same connected terminal and live device evidence
-//! through the durable commit. No URL contains a pairing secret.
+//! through the durable commit. The one-use claim is passed in a URL fragment
+//! or entered in the browser and sent only in its registration POST.
 use super::*;
 use crate::machine::account::{Command, Request, connect, link};
-use crate::machine::cli::{View, safe};
+use crate::machine::{
+    cli::{View, safe},
+    control::pairing_claim,
+};
 use parcela_browser::Window;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +23,7 @@ enum Prompt {
         host: String,
         account: String,
         tailnet: String,
+        invitation: Uuid,
     },
     Compare {
         node: String,
@@ -50,6 +55,7 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         host,
         account,
         tailnet,
+        invitation,
     })) = timeout(Duration::from_secs(10), ipc::read(&mut stream)).await
     else {
         bail!(
@@ -60,8 +66,10 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     let host = safe(&host);
     let account = safe(&account);
     let url = view.accent(&format!("https://{host}/"));
+    let invitation = invitation.simple();
+    let link = view.accent(&format!("https://{host}/sign-in#pair={invitation}"));
     eprintln!(
-        "\n{}\n{}\n\n{url}\n\n1. Open this exact address in the browser you want to approve.\n2. Choose Pair this browser.\n3. Compare the code and identity before approving.\n\nApprove only a profile you trust. Anyone using it can manage your projects.\n\nKeep this terminal open. This invitation expires in five minutes.",
+        "\n{}\n{}\n\nOpen this one-use link in the browser you want to approve\n{link}\n\nOr open {url} and enter this pairing code\n{invitation}\n\nKeep the link and pairing code private. Check the device and comparison code before approving.\nKeep this terminal open. This invitation expires in five minutes.",
         view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
@@ -169,9 +177,18 @@ impl Access {
             Ok::<_, anyhow::Error>(window)
         })
         .await??;
+        let invitation = Uuid::new_v4();
         ensure!(
             matches!(
-                self.edge.call(Check::Invite(id), CHECK).await?,
+                self.edge
+                    .call(
+                        Check::Invite {
+                            id,
+                            claim: pairing_claim(invitation)
+                        },
+                        CHECK
+                    )
+                    .await?,
                 Answer::Done
             ),
             "another_invitation"
@@ -182,6 +199,7 @@ impl Access {
                 host: self.scope.fqdn().into(),
                 account: self.owner()?.account.login.clone(),
                 tailnet: self.scope.tailnet().into(),
+                invitation,
             },
         )
         .await?;

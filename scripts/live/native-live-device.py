@@ -113,8 +113,7 @@ def authorize(receipt, peer):
 def approve(host, peer, reject):
     with Terminal("alice", menu=True) as terminal:
         terminal.choose(host, "p")
-        assert host in terminal.read("invitation expires")
-        send("invitation")
+        send("invitation", code=terminal.invitation(host))
         code = wait("compare")["code"]
         assert isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9 -]{4,32}", code)
         message = terminal.read("Enter cancels")

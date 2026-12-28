@@ -13,6 +13,20 @@ enum Expected {
     Data,
 }
 
+impl Invitation {
+    fn select(&mut self, claim: &[u8; 32], visitor: Uuid) -> Result<()> {
+        ensure!(
+            self.selected.is_none()
+                && self.claim.as_ref() == Some(claim)
+                && ipc::stamp()? < self.ends,
+            UNAVAILABLE
+        );
+        self.claim = None;
+        self.selected = Some(visitor);
+        Ok(())
+    }
+}
+
 impl Ticket {
     fn new(session: Session, verified: &Authority) -> Self {
         Self {
@@ -32,7 +46,7 @@ impl Ticket {
 
     fn accept(&mut self, action: &Request) -> Result<Expected> {
         match action {
-            Request::Register | Request::Login => {
+            Request::Register { .. } | Request::Login => {
                 self.challenge = None;
                 Ok(Expected::Challenge)
             }
@@ -135,7 +149,7 @@ impl Broker {
             .registry
             .lookup(&self.tailnet, &monitor(&verified.binding))?;
         let (account, id) = match (owner, request) {
-            (None, Request::Register | Request::Prove { .. }) => {
+            (None, Request::Register { .. } | Request::Prove { .. }) => {
                 let invite = live.invitation.as_ref().context(UNAVAILABLE)?;
                 let account = live
                     .accounts
@@ -144,10 +158,13 @@ impl Broker {
                     .find(|a| a.session == invite.session)
                     .context(UNAVAILABLE)?;
                 let id = match (invite.selected, request) {
-                    (None, Request::Register) => {
+                    (None, Request::Register { claim }) => {
                         let ticket = Ticket::new(account.session, verified);
                         let id = ticket.visitor.id;
-                        live.invitation.as_mut().context(UNAVAILABLE)?.selected = Some(id);
+                        live.invitation
+                            .as_mut()
+                            .context(UNAVAILABLE)?
+                            .select(claim, id)?;
                         live.tickets.insert(id, ticket);
                         id
                     }
@@ -290,5 +307,42 @@ impl Broker {
             _=expiry=>{},
             _=http=>{},
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::control::pairing_claim;
+
+    #[test]
+    fn pairing_requires_the_live_one_use_claim_to_select_a_visitor() -> Result<()> {
+        let code = pairing_claim(Uuid::new_v4());
+        let mut invitation = Invitation {
+            session: Session {
+                epoch: Uuid::new_v4(),
+                id: Uuid::new_v4(),
+            },
+            id: Uuid::new_v4(),
+            ends: 0,
+            selected: None,
+            claim: Some(code),
+            compared: false,
+        };
+        let intended = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        assert!(invitation.select(&code, intended).is_err());
+        invitation.ends = ipc::stamp()?.saturating_add(10_000);
+        assert!(
+            invitation
+                .select(&pairing_claim(Uuid::new_v4()), other)
+                .is_err()
+        );
+        assert_eq!(invitation.selected, None);
+        invitation.select(&code, intended)?;
+        assert!(invitation.claim.is_none());
+        assert!(invitation.select(&code, other).is_err());
+        assert_eq!(invitation.selected, Some(intended));
+        Ok(())
     }
 }
