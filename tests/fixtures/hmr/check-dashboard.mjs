@@ -435,13 +435,17 @@ try {
     const name = await box('.disclosure strong');
     const filters = await box('.filter-row');
     const right = bounds => bounds.x + bounds.width;
-    assert.equal(mark.x, filters.x);
-    assert.equal(right(await box('.project-group .row .actions button:last-child')), right(filters));
+    const group = await box('.project-group');
+    assert.equal(group.x, filters.x);
+    assert.equal(right(group), right(filters));
+    const inset = mark.x - group.x;
+    assert(inset > 0);
+    assert.equal(right(await box('.project-group .row .actions button:last-child')), right(group) - inset);
     assert.equal(mark.x, (await box('.disclosure .glyph-expand')).x);
     assert.equal(title.x, name.x);
     assert.equal(name.x, (await box('.disclosure .path')).x);
     assert(Math.abs(center(name) - center(await box('.disclosure .glyph-expand'))) < 1);
-    return mark.x;
+    return group.x;
   }
   const firstColumn = await projectColumns();
   assert.equal(await by('Add checkout').count(), 0);
@@ -456,6 +460,40 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   const motionCard = page.locator('.checkout-card').first();
   const motionToggle = motionCard.locator('.disclosure');
+  const anchors = card => card.evaluate(node => {
+    const origin = node.getBoundingClientRect();
+    return ['.glyph-expand', '.checkout-status .badge', '.checkout .glyph-logs', '.checkout .glyph-stop'].map(selector => {
+      const { x, y, width, height } = node.querySelector(selector).getBoundingClientRect();
+      return [x + width / 2 - origin.x, y + height / 2 - origin.y];
+    });
+  });
+  async function iconControl(control, title, minSize) {
+    assert.equal(await control.getAttribute('title'), title);
+    assert.equal(await control.innerText(), '');
+    assert(await control.locator('svg').isVisible());
+    const bounds = await control.boundingBox();
+    assert(bounds.width >= minSize && bounds.height >= minSize, title);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [1366, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const before = await anchors(motionCard);
+    await motionToggle.press('Space');
+    assert.deepEqual(await anchors(motionCard), before);
+    const min = width < 736 ? 44 : 32;
+    await iconControl(by('Logs', motionCard), 'Logs for storefront', min);
+    await iconControl(by('Stop', motionCard), 'Stop checkout', min);
+    await iconControl(by('View web logs', motionCard), 'View web logs', min);
+    await iconControl(by('Restart', motionCard), 'Restart web', min);
+    await iconControl(by('Copy URL', motionCard), 'Copy URL', min);
+    const logColumns = await motionCard.locator('.service-logs').evaluateAll(items =>
+      items.map(item => item.getBoundingClientRect().x));
+    assert.equal(new Set(logColumns).size, 1);
+    await noOverflow();
+    await motionToggle.press('Enter');
+    assert.deepEqual(await anchors(motionCard), before);
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await motionToggle.focus();
   const motion = await motionCard.evaluate(card => {
@@ -499,6 +537,8 @@ try {
     assert(Math.abs((logs.y + logs.height / 2) - (disclosure.y + disclosure.height / 2)) < 1);
   }
   await assertServiceAlignment();
+  await iconControl(by('View web logs', storefrontService), 'View web logs', 32);
+  await iconControl(by('Restart', storefrontService), 'Restart web', 32);
   await storefrontService.locator('summary').click();
   await assertServiceAlignment();
   await storefrontService.getByRole('link', { name: 'Open', exact: true }).getByText(serviceURL, { exact: true }).click({ trial: true });
@@ -510,7 +550,13 @@ try {
   const openLogs = by('View web logs', storefrontService);
   const shortOutput = logOutput.web;
   logOutput.web = Array.from({ length: 80 }, (_, i) => 'Listening ' + i);
-  await openLogs.focus();
+  await iconControl(openLogs, 'View web logs', 44);
+  await by('Restart', storefrontService).press('Shift+Tab');
+  const hint = openLogs.locator('.icon-hint');
+  await hint.waitFor();
+  const hintBox = await hint.boundingBox();
+  assert(hintBox.y + hintBox.height < (await openLogs.boundingBox()).y);
+  assert.equal(await hint.innerText(), 'View web logs');
   await page.keyboard.press('Enter');
   const reviewRestart = by('Restart', dialog);
   await reviewRestart.waitFor();
@@ -2037,6 +2083,9 @@ try {
   await serviceCard.waitFor();
   const right = bounds => bounds.x + bounds.width;
   assert(Math.abs(right(await by('Stop', expandedShop).boundingBox()) - right(await serviceCard.boundingBox())) < 0.5);
+  const dividers = await expandedShop.locator('.details > *, .services > .service').evaluateAll(nodes =>
+    nodes.filter(node => parseFloat(getComputedStyle(node).borderTopWidth)).map(node => node.className));
+  assert.deepEqual(dividers, ['checkout-footer']);
   const states = await serviceCard.locator('.process-state .badge').evaluateAll(badges =>
     badges.map(badge => badge.getBoundingClientRect().x));
   assert.equal(new Set(states).size, 1);

@@ -16,7 +16,7 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 ## Find your checkout
 
-In **Projects**, choose a project to see its checkouts. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. The service count beside a running checkout takes you straight to its services.
+In **Projects**, choose a project to see its checkouts. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. In the project list, the service count beside a running checkout takes you straight to its services. Hover over an action icon or use Tab to see its label. The play and stop icons control the whole checkout.
 
 **Services** lists one row per service across active runs. Filter by status or press `/` and enter a service name, process ID or port. Check the **Checkout** column, then choose the project name in that row to open the checkout.
 
@@ -53,7 +53,7 @@ The confirmation lists variable names. Only the owner supplies [private values](
 
 ## Read service logs
 
-Choose **Logs** beside a service to open its latest output. Colors distinguish common log levels and preserve supported terminal colors. The service picker also lists logs from hooks. Check for secrets before copying any output.
+Choose the terminal icon beside a service to open its latest logs. Colors distinguish common log levels and preserve supported terminal colors. The service picker also lists logs from hooks. Check for secrets before copying any output.
 
 - **Older** and **Newer** page through the output Parcela still has for this run. A very long line can continue onto the next page.
 - **Filter this page** searches the visible page, ignoring case and color codes.
@@ -63,7 +63,7 @@ Starting a new run clears the previous logs. Save any output you need before sta
 
 ## Restart one service
 
-After fixing a problem, choose **Restart** beside the service or in **Logs** if the selected service supports it. Check the service and checkout before choosing **Restart service**. The run supervisor checks its dependencies again. Other services can continue running.
+After fixing a problem, choose the circular arrows beside the service or **Restart** in **Logs** if the service supports it. Check the service and checkout before choosing **Restart service**. The run supervisor checks its dependencies again. Other services can continue running.
 
 If you opened the review from **Logs**, choose **Back** or press `Esc` to return without restarting. Your filter and scroll position stay in place. **Follow** stays paused.
 

@@ -9,7 +9,7 @@ const glyphs = {
   projects: "folder", services: "server-stack", access: "window", pulls: "pulls",
   issues: "exclamation-circle", settings: "adjustments-horizontal", logout: "arrow-right-on-rectangle",
   branch: "branch", refresh: "arrow-path", plus: "plus", search: "magnifying-glass",
-  expand: "chevron-right", open: "arrow-up-right", logs: "command-line", start: "play",
+  copy: "document-duplicate", expand: "chevron-right", open: "arrow-up-right", logs: "command-line", start: "play",
   stop: "stop", close: "x-mark", check: "check", menu: "bars-3", monitor: "computer-desktop"
 };
 

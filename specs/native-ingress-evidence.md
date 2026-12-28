@@ -21,6 +21,20 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Checkout disclosure and icon controls on 2026-12-28
+
+- **B1, B3, partial.** For jj change `ulmuooqr` the macOS dashboard
+  fixture passed in headless Chromium and Brave with simulated local and
+  paired responses. The checkout chevron, status, logs and stop controls
+  held their positions through expansion at five widths from 320 to
+  1366 pixels. The fixture checked icon labels, keyboard focus hints,
+  phone targets, service controls, host-only addresses and reservations.
+  Chromium previews checked long names and URLs at 12 widths.
+- **B5, N2, N5, partial.** The macOS standard and native checks passed,
+  including 100 forwarding cycles without a WebSocket or HTTP/2 reconnect,
+  27 HTTP cases and grant withdrawal. Ignored tests, the Linux suite,
+  installation guests and live device pairing remain unverified here.
+
 ## Checkout card and actions on 2026-12-28
 
 - **B1, B3, partial.** On macOS, headless Chromium and Brave passed the

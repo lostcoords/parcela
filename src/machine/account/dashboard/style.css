@@ -34,12 +34,11 @@
   --radius: 10px;
   --rail: 238px;
   --top: 35px;
-  --list-edge: 6px;
-  --checkout-actions: 158px;
   --mark: 24px;
   --name-gap: 9px;
   --name-inset: calc(var(--mark) + var(--name-gap));
   --row: 64px;
+  --action-size: 34px;
   --gap: 16px;
   font-family: var(--font-sans);
   font-synthesis: none;
@@ -60,6 +59,16 @@ button {
 }
 button.danger { color: var(--danger) }
 button.icon-only, #close { width: 35px; padding-inline: 0 }
+/* Hover uses the native title. Show the same hint on keyboard focus. */
+.icon-hint {
+  display: none; position: absolute; right: 0; bottom: calc(100% + 6px);
+  width: max-content; max-width: min(50vw, 240px); padding: 5px 9px;
+  font-size: 12px; color: var(--background); background: var(--foreground);
+  border-radius: 6px; white-space: normal; overflow-wrap: anywhere; pointer-events: none;
+}
+button.icon-only:focus-visible { overflow: visible; z-index: 1 }
+button.icon-only:focus-visible .icon-hint { display: block }
+.route-info .icon-hint, dialog footer .icon-hint { left: 0; right: auto }
 input, select { border-radius: 7px; color: var(--foreground) }
 select { background: var(--background); padding: 8px 11px; border: 1px solid var(--border) }
 input::placeholder { color: var(--muted-foreground) }
@@ -238,19 +247,21 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   .page-title:has(.breadcrumb) .search { grid-area: 1 / 3 }
 }
 .page-title:has(.filter-row) + #content > .sections { padding-top: 12px }
-/* Share the leading icon and text columns across groups, checkouts and services. */
+/* A project owns the surface. Expanding a checkout only reveals its body. */
 .table, .project-group { min-width: 0 }
-/* Keep the hover surface outside the shared toolbar and list edges. */
-.project-group { margin-inline: calc(-1 * var(--list-edge)) }
-.project-group + .project-group { margin-top: 12px }
-.project-group .row { padding-inline: var(--list-edge) }
+.table { display: grid; gap: var(--gap) }
+.project-group, .table > .checkout-card {
+  --pad: 20px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 23%, var(--background));
+  padding-inline: var(--pad);
+}
 .project-head, .project-head h2, .checkout-title {
   display: flex; align-items: center; gap: var(--name-gap); min-width: 0;
 }
-.project-head {
-  padding: 8px var(--list-edge);
-}
-.project-head h2 { font-size: 16px; font-weight: 660; letter-spacing: -.025em }
+.project-head { padding: 14px 0 4px }
+.project-head h2 { font-size: 17px; font-weight: 660; letter-spacing: -.025em }
+.compact .project-head { padding-block: 9px 2px }
 .switcher {
   grid-column: 1 / -1; margin-top: 12px;
   display: flex; align-items: center; gap: 8px; min-width: 0;
@@ -259,7 +270,6 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .switcher select {
   width: min(100%, 480px); border-color: var(--border); text-overflow: ellipsis; cursor: pointer;
 }
-.checkout-status > * { white-space: normal; overflow: visible }
 .service-name, .process-state, .branch, .log-context {
   display: flex; align-items: center; gap: 6px 10px; min-width: 0;
 }
@@ -268,7 +278,7 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .log-context .stack > * { white-space: pre-wrap; overflow: visible }
 .process-state:empty { display: none }
 .service-index {
-  --columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, .85fr) minmax(0, 1.4fr) minmax(85px, .65fr) 119px 28px;
+  --columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, .85fr) minmax(0, 1.4fr) minmax(85px, .65fr) 88px 32px;
 }
 .columns, .service-entry {
   display: grid; grid-template-columns: var(--columns); align-items: center;
@@ -288,7 +298,6 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .service-entry .service-name { grid-area: 1 / 3 }
 .service-entry .process-state { grid-area: 1 / 4 }
 .service-entry .service-head > .actions { grid-area: 1 / 6; justify-self: stretch; justify-content: start; margin-left: 4px }
-.service-entry .actions .icon-only { padding: 0; width: 32px; color: var(--muted-foreground) }
 .service-entry .port { grid-column: 5; grid-row: 1 }
 .port code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
 .service-entry .port-sharing { grid-column: 4 / -1; grid-row: 2; padding-inline: 12px }
@@ -305,7 +314,7 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .service-entry details[open]::details-content { margin-top: 10px; padding: 14px 6px 6px }
 .route-info { display: grid; gap: 10px; margin-bottom: 16px }
 @media (max-width: 1100px) {
-  .service-index { --columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, .8fr) minmax(108px, .95fr) 85px 116px 28px }
+  .service-index { --columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, .8fr) minmax(108px, .95fr) 85px 88px 32px }
   .service-entry :is(.branch, .process-state, .service-name, .port) { padding-inline: 5px }
   .columns > span:not(:first-child) { padding-left: 5px }
 }
@@ -321,17 +330,16 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   .port > code { flex: none }
   .port .url { width: auto }
 
-  .service-entry .service-head > .actions { grid-area: 1 / 2; flex-wrap: nowrap; margin-left: 0 }
-  .service-entry .actions .icon-only { width: 44px }
-  .service-entry .service-logs .icon { display: none }
+  .service-entry .service-head > .actions { grid-area: 1 / 2; margin-left: 0 }
   .service-entry details > summary { grid-column: 3; width: 32px; height: 44px }
 }
-.service-jump {
-  display: inline-flex; gap: 5px; justify-self: start; padding: 1px 0; min-height: 24px;
+.service-jump, .service-count {
+  grid-area: count; display: inline-flex; align-items: center; gap: 5px; justify-self: start;
+  padding: 0 5px; min-height: 34px; white-space: nowrap;
   color: var(--muted-foreground); font-size: 12px; font-weight: 500;
 }
 .service-jump:hover { color: var(--primary); background: var(--active) }
-.service-jump .icon { width: 14px; height: 14px }
+:is(.service-jump, .service-count) .icon { width: 14px; height: 14px }
 .project-head .count { flex: none }
 .project-link {
   color: var(--foreground); border: none; background: none; box-shadow: none; gap: 4px;
@@ -344,77 +352,52 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 .mark svg { width: 16px; height: 16px }
-.row {
-  display: grid; align-items: center; gap: 6px var(--gap); padding: 7px var(--gap);
-  grid-template-columns: minmax(0, 1fr) 134px minmax(0, 1.26fr) var(--checkout-actions);
-  min-height: var(--row);
-}
-.compact .row { padding-block: 3px }
-.compact .project-head { padding-block: 3px }
-@media (min-width: 736px) {
-  .project-group .row > .actions .quiet {
-    flex: 1 0 auto; justify-content: start;
-  }
-  .checkout:has(.disclosure) { align-content: center }
-  .checkout .disclosure { align-self: start }
-  .checkout:has(.disclosure) > .checkout-status { align-self: start; padding-top: 3px; gap: 1px }
-}
-/* Inset the paint without changing row geometry or pointer targets. */
-.checkout-card, .service-entry { isolation: isolate; position: relative }
-:is(.checkout-card, .service-entry)::before {
+.service-entry { isolation: isolate; position: relative }
+.service-entry::before {
   content: ""; position: absolute; z-index: -1; inset: 2px 3px;
   border-radius: var(--radius); pointer-events: none;
 }
-:is(.checkout-card, .service-entry):hover::before { background: color-mix(in srgb, var(--accent) 66%, transparent) }
-.checkout-card:is(.expanded, .closing) {
-  --inset: calc(var(--list-edge) + var(--name-inset));
-  --end: 22px;
+.service-entry:hover::before { background: color-mix(in srgb, var(--accent) 66%, transparent) }
+.checkout-card { min-width: 0 }
+.checkout {
+  display: grid; align-items: center; column-gap: var(--gap); min-height: var(--row);
+  padding-block: 10px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto auto;
+  grid-template-areas: "identity urls count actions";
 }
-.checkout-card:is(.expanded, .closing)::before {
-  background: color-mix(in srgb, var(--accent) 28%, var(--background)); border: 1px solid var(--line);
+.compact .checkout { padding-block: 4px }
+.checkout-title, .disclosure {
+  grid-area: identity; min-height: 48px; align-items: start; padding-block: 1px;
 }
-.expanded > .checkout {
-  grid-template-columns: fit-content(65%) minmax(max-content, 1fr) auto; gap: 12px;
-  padding: 16px var(--end) 14px var(--list-edge);
-}
-.expanded .disclosure, .expanded .checkout-title { align-self: center; gap: 4px; padding: 0 0 0 5px }
-.expanded .disclosure > .glyph-expand, .expanded .checkout-title > .glyph-branch { margin-top: 5px }
-.checkout-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px }
-.expanded .checkout-name :is(strong, h2) { font-size: 16px; letter-spacing: -.02em; line-height: 24px }
-.checkout-name .checkout-status { display: flex; flex-wrap: wrap; padding: 0; gap: 6px }
-.checkout-kind {
-  color: var(--muted-foreground); font-size: 12px; line-height: 18px;
-  align-self: end; padding-left: 12px; border-left: 1px solid var(--border);
-}
+.checkout-name, .checkout-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px }
+.checkout-status { gap: 5px }
+.checkout-name :is(strong, h2) { font-size: 15px; letter-spacing: -.02em; line-height: 24px }
+.checkout-kind { color: var(--muted-foreground); font-size: 12px; font-weight: 450 }
 .checkout-panel.sliding { overflow: clip }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion="none"], [data-motion="reduced"]) { --checkout-motion: 1 }
 }
-.row > .actions { gap: 6px; justify-content: end }
+.checkout > .actions { grid-area: actions; justify-content: end; gap: 4px }
 .row > .actions button, .checkout-tools button {
   font-size: 12.5px; min-height: 32px; padding: 5px 10px; gap: 6px;
 }
-.row > .actions button:last-child:not(.quiet) { min-width: 76px }
 .row .glyph-start { color: var(--positive) }
 .disclosure {
-  justify-content: start; align-items: start; gap: var(--name-gap); border: none; box-shadow: none; background: transparent;
-  padding: 3px 0; min-height: 38px; white-space: normal;
+  justify-content: start; gap: var(--name-gap); border: none; box-shadow: none;
+  background: transparent; padding-inline: 0; white-space: normal;
 }
-.disclosure > .glyph-expand { margin-top: 2px }
-.disclosure:hover { background: transparent }
-.disclosure:hover strong { color: var(--primary) }
+.disclosure:hover { background: var(--accent) }
 .glyph-expand { color: var(--muted-foreground); width: 15px; height: 15px }
 [aria-expanded="true"] .glyph-expand { transform: rotate(90deg) }
-.checkout-title { align-items: start }
-.checkout-title > .glyph-branch { color: var(--muted-foreground); margin-top: 4px }
 .disclosure > .glyph-expand, .checkout-title > .glyph-branch {
-  width: var(--mark); padding-inline: 4px;
+  width: var(--mark); padding-inline: 4px; margin-top: 4.5px; color: var(--muted-foreground);
 }
 .tone-0 { color: light-dark(#157368, #7be8c1) }
 .tone-1 { color: light-dark(#496fbc, #98bbff) }
 .tone-2 { color: light-dark(#8059aa, #c7a6f9) }
 .tone-3 { color: light-dark(#99601e, #ffca8c) }
 .tone-4 { color: light-dark(#aa5269, #f997bd) }
+.urls { grid-area: urls; justify-content: end }
 .urls, .url { display: flex; align-items: center; min-width: 0; gap: 7px }
 .url { min-width: 0; width: fit-content; max-width: 100%; gap: 3px }
 .row .path, .row .url { font-size: 12px; line-height: 1.5 }
@@ -435,32 +418,40 @@ a { color: var(--link); text-decoration: none }
 a:hover { text-decoration: underline; text-underline-offset: 3px }
 .details {
   display: grid; grid-template-columns: minmax(0, 1fr);
-  padding: 0 var(--end) 2px var(--inset); font-size: 13px;
+  padding-inline-start: var(--name-inset); font-size: 13px; gap: 18px; padding-top: 9px;
 }
-.details > * { min-width: 0; border-top: 1px solid var(--line); padding-block: 14px }
-.details > .warning { margin-block: 10px }
+.details > * { min-width: 0 }
 .warning .actions { margin-top: 5px }
 .service-group, .reserved {
-  display: grid; grid-template-columns: clamp(140px, 18%, 210px) minmax(0, 1fr);
-  align-items: start; gap: 8px 16px;
+  display: grid; grid-template-columns: 145px minmax(0, 1fr);
+  align-items: start; gap: 8px;
 }
 .details :where(.service-label, .reserved h3) { margin: 0; font-size: 13px; color: var(--detail) }
-.service-label { display: flex; align-items: center; gap: 8px; min-height: 32px }
+.details .service-label { display: flex; align-items: center; min-height: 34px; color: var(--muted-foreground); font-weight: 550 }
 .services, .run-hooks, .service, .reserved-list { display: grid; min-width: 0; gap: 6px }
-.services > .service + .service { border-top: 1px solid var(--line); padding-top: 6px }
+.services > .service { gap: 2px }
 .service-head {
   display: grid; align-items: center; min-height: 32px; gap: 6px 12px;
-  grid-template-columns: clamp(120px, 22%, 180px) minmax(0, 1fr) auto;
+  grid-template-columns: clamp(112px, 19%, 160px) minmax(0, 1fr) auto;
 }
 .service-summary { display: contents }
 .service-name > strong { font-weight: 600; color: var(--foreground); font-size: 14px }
 .service-group .badge { background: none; padding: 0; gap: 7px }
 .service-group .badge::before { content: ""; border-radius: 50%; width: 6px; height: 6px; background: currentColor; flex: none }
 .process-state > .muted { font-size: 12px }
-.service-head > .actions { justify-self: end; grid-column: 3; gap: 6px }
+.service-head > .actions {
+  display: grid; grid-template-columns: repeat(2, var(--action-size));
+  justify-self: end; grid-column: 3; gap: 4px;
+}
 .service button { font-size: 12px; min-height: 32px; padding: 4px 8px }
+.service button.icon-only, .checkout button.icon-only {
+  padding: 0; width: var(--action-size); min-height: var(--action-size); flex: none;
+}
+.service button.icon-only, .checkout button.icon-only.quiet { color: var(--muted-foreground) }
+.service button.icon-only:hover, .checkout button.icon-only:hover { color: var(--foreground) }
+.service-head .icon-only .icon, .checkout .glyph-logs { width: 17px; height: 17px }
 .service-access {
-  display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 6px 12px;
+  display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 3px 10px;
 }
 .service-access .address {
   flex: auto; min-width: 0; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px;
@@ -470,6 +461,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
 .service-access .actions, .service-access .terminal { min-width: 0 }
 .service-access .stack > * { white-space: normal; overflow: visible }
 .checkout-footer {
+  border-top: 1px solid var(--line);
   display: grid; grid-template-columns: minmax(0, 1fr) auto;
   align-items: start; padding-block: 9px; gap: 4px;
 }
@@ -618,10 +610,12 @@ footer button { translate: none }
 @media (max-width: 1180px) {
   :root { --rail: 208px; --gap: 13px; --top: 29px }
   main { padding-inline: 24px; padding-bottom: 50px }
-  .row > .actions .glyph-logs { display: none }
-  /* Stacked URLs use the disclosure gutter, keeping the host under the path. */
-  .checkout > .urls { padding-left: var(--name-inset) }
-  .checkout > .urls:has(a.url) { padding-left: 0 }
+  .checkout {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "identity count actions" "urls urls urls";
+  }
+  .urls { justify-content: start; padding-left: var(--name-inset) }
+  .urls:has(a.url) { padding-left: 0 }
   .row a.url { gap: var(--name-gap) }
   .row a.url .glyph-open { width: var(--mark); padding-inline: 5px }
   .filters button { font-size: 13px }
@@ -640,13 +634,7 @@ footer button { translate: none }
 }
 @media (max-width: 1080px) {
   .service-group, .reserved { grid-template-columns: minmax(0, 1fr); gap: 5px }
-  .service-label { min-height: 24px }
-}
-@media (min-width: 736px) and (max-width: 1180px) {
-  .checkout { grid-template-columns: minmax(0, 1fr) 130px var(--checkout-actions); row-gap: 0 }
-  .checkout > .urls { grid-area: 2 / 1 }
-  .checkout > .checkout-status { grid-area: 1 / 2 / 3 }
-  .checkout:has(.urls) > .actions { grid-area: 1 / 3 / 3 }
+  .details .service-label { min-height: 24px }
 }
 @media (max-width: 735px) {
   .page-title { margin-bottom: 16px }
@@ -677,28 +665,39 @@ footer button { translate: none }
   .service-group .service-summary { display: grid; min-width: 0; gap: 2px }
   .service-group .service-head > .actions { margin-inline-start: auto }
   .service button, .checkout-tools button, .details .terminal summary, .row > .actions button, .address-link .url { min-height: 44px }
+  .service-access .icon-hint { left: 0; right: auto }
   .service-access .address { flex-basis: 100% }
-  .checkout-card:is(.expanded, .closing) { --inset: 16px; --end: 16px }
-  .expanded > .checkout { grid-template-columns: minmax(0, 1fr) auto; padding-block: 12px 6px; gap: 4px }
-  .checkout-kind { align-self: center; padding-left: var(--name-inset); border: none }
-  .expanded .checkout-name :is(strong, h2) { font-size: 15px }
+  .project-group, .table > .checkout-card { --pad: 12px; --name-gap: 4px }
+  .project-head { padding: 10px 0 2px }
+  .checkout {
+    grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 5px; padding-block: 7px;
+    grid-template-areas: "identity identity identity" "count urls actions";
+  }
+  .checkout:has(.urls a) {
+    grid-template-areas: "identity identity identity" "count . actions" "urls urls urls";
+  }
+  .checkout-name { gap: 3px 6px }
+  .checkout > .actions, .service-head > .actions { gap: 1px }
+  :root { --action-size: 44px }
+  button.icon-only { width: var(--action-size); min-height: var(--action-size) }
+  .service-jump, .service-count { padding-inline: 0; min-height: 44px }
+  .urls { padding-left: 0 }
+  .urls > .count, .urls > .muted { font-size: 11px }
+  .row a.url { min-height: 44px }
+  .details { padding-inline-start: 0; gap: 16px; padding-top: 5px }
+  /* When stacked, the live count already introduces the first service group. */
+  .checkout-card:has(.service-count, .service-jump) .details > .service-group:first-child:has(.services) .service-label {
+    position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%);
+  }
   .checkout-footer { display: flex; flex-wrap: wrap; padding-block: 5px; gap: 0; justify-content: space-between }
   .checkout-tools { justify-content: start; gap: 0 }
   .checkout-tools button { font-size: 12px; padding-inline: 6px }
-  .row { grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 12px 14px }
-  .row > .actions { gap: 2px }
-  .row > .actions button { padding-inline: 8px }
-  .row > .actions button:last-child:not(.quiet) { min-width: 0 }
-  .checkout > :first-child, .checkout > .urls { grid-column: 1 / -1 }
-  .checkout > .urls { grid-row: 2 }
-  .checkout > .checkout-status { justify-self: start; padding-left: var(--name-inset) }
-  .row .path { font-size: 11.5px }
+  .row .path { font-size: 11px }
   .card { padding: 18px }
   .dialog-head, #panel, footer { padding-inline: 12px }
   footer:has(#back-to-logs), footer:has(.primary) { gap: 6px }
   .wide:has(.log-output) footer { padding-inline: 12px; gap: 4px }
   .wide:has(.log-output) footer button { padding-inline: 7px; gap: 4px }
-  .wide:has(.log-output) footer button:first-child .icon { display: none }
   #failure { margin-inline: 16px }
 }
 @media (max-width: 510px) {
@@ -712,7 +711,6 @@ footer button { translate: none }
   .filters button { font-size: 12px; padding: 4px 5px; gap: 4px }
   .filters:has([data-key=filter-shared]) button { padding-inline: 3px }
   .filters .count { font-size: 11px; padding: 2px 5px; min-width: 18px }
-  .row { gap: 4px 5px; padding: 10px 11px }
   .row > .actions button { font-size: 12px }
   .urls { gap: 4px }
   .urls .url { font-size: 11.5px; text-wrap: balance }
@@ -730,7 +728,12 @@ footer button { translate: none }
   .filters button { padding-inline: 3px; gap: 3px }
   #actions button { padding-inline: 6px; gap: 4px }
   .filters:has([data-key=filter-shared]) .count { display: none }
-  .row > .actions button { padding-inline: 10px }
-  .row > .actions .icon, .checkout-tools .icon { display: none }
+  .checkout-name strong { font-size: 14px }
+  .checkout-kind { font-size: 11px }
+  .checkout-tools .icon { display: none }
   .checkout-tools { justify-content: space-between; width: 100% }
+}
+
+@media (max-width: 365px) {
+  .service-jump .icon, .service-count .icon { display: none }
 }

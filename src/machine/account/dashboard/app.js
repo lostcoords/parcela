@@ -74,7 +74,7 @@
     return input;
   }
 
-  function button(title, handler, { variant = 'outline', glyph, classes, only, key } = {}) {
+  function button(title, handler, { variant = 'outline', glyph, classes, only, tooltip, key } = {}) {
     const node = control(variant);
     if (classes) node.classList.add(classes);
     if (glyph) node.append(icon(glyph));
@@ -82,7 +82,11 @@
     if (only) {
       node.classList.add('icon-only');
       node.setAttribute('aria-label', title);
-      node.title = title;
+      node.title = tooltip || title;
+      if (tooltip) node.setAttribute('aria-description', tooltip);
+      const hint = text(node.title, 'icon-hint');
+      hint.setAttribute('aria-hidden', 'true');
+      node.append(hint);
     }
     if (key) node.dataset.key = key;
     if (handler) node.addEventListener('click', handler);
@@ -527,13 +531,14 @@
     return label;
   }
 
-  function checkoutTitle(ws, reveal, status) {
+  function checkoutTitle(ws, reveal) {
     const key = ws.workspace;
     const name = element(reveal ? 'h2' : 'strong', '', clean(ws.name));
-    const path = pathLabel(clean(ws.path));
-    const identity = status
-      ? div('stack', div('checkout-name', name, status), path)
-      : div('stack', name, path);
+    const status = div('checkout-status', workspaceBadge(ws));
+    if (sharingIssues(ws).length) status.append(text('Sharing issue', 'badge busy'));
+    const identity = div('stack',
+      div('checkout-name', name, status, text(checkoutType(ws), 'checkout-kind')),
+      pathLabel(clean(ws.path)));
     if (reveal) {
       name.tabIndex = -1;
       name.dataset.key = 'toggle-' + key;
@@ -542,7 +547,7 @@
     const toggle = button('', () => toggleCheckout(key), { variant: 'row', classes: 'disclosure', key: 'toggle-' + key });
     toggle.append(icon('expand'), identity);
     toggle.setAttribute('aria-expanded', String(expanded === key));
-    if (status) toggle.setAttribute('aria-controls', 'details-' + key);
+    if (expanded === key) toggle.setAttribute('aria-controls', 'details-' + key);
     toggle.title = clean(ws.path);
     return toggle;
   }
@@ -572,12 +577,8 @@
       // Keep only the visual exit. Controls leave the keyboard and accessibility tree immediately.
       const panel = div('checkout-panel', leaving);
       panel.inert = true;
-      closed.classList.add('closing');
       closed.append(panel);
-      slideCheckout(panel, startExit, hidden, () => {
-        panel.remove();
-        closed.classList.remove('closing');
-      });
+      slideCheckout(panel, startExit, hidden, () => panel.remove());
     }
     const entering = panelFor(expanded);
     if (entering) slideCheckout(entering, startEnter, frame(entering), () => entering.classList.remove('sliding'));
@@ -673,13 +674,13 @@
     link.classList.add('local-url');
     link.setAttribute('aria-label', 'Open');
     url.id = 'local-' + ep.hostname;
-    const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + ep.hostname);
+    const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + ep.hostname, true);
     link.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
     return { row: div('address', audience, link), copy };
   }
 
-  function copyButton(label, value, message, key) {
+  function copyButton(label, value, message, key, iconOnly = false) {
     return button(label, async event => {
       if (!event.currentTarget.isConnected) return;
       try {
@@ -688,7 +689,7 @@
       } catch {
         if (!session.signal.aborted) notify('Could not copy. Select the text and copy it manually.');
       }
-    }, { key });
+    }, { key, glyph: 'copy', only: iconOnly });
   }
 
   function terminalStart(ws) {
@@ -811,7 +812,9 @@
   }
 
   function logButton(ws) {
-    const open = button('Logs', () => logs(ws), { glyph: 'logs', variant: 'ghost', key: 'logs-' + ws.workspace });
+    const open = button('Logs', () => logs(ws), {
+      glyph: 'logs', only: true, tooltip: 'Logs for ' + clean(ws.name), variant: 'ghost', key: 'logs-' + ws.workspace
+    });
     open.setAttribute('aria-description', clean(ws.path));
     open.setAttribute('aria-haspopup', 'dialog');
     return open;
@@ -858,40 +861,45 @@
     } else if (preparationPending(ws)) {
       actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
     } else if (canStart(ws)) {
-      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', key: 'start-' + key }));
+      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', only: true, tooltip: 'Start checkout', key: 'start-' + key }));
     } else if (canStop(ws)) {
-      actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
+      actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), {
+        glyph: 'stop', only: !ws.release_pending, tooltip: 'Stop checkout', key: 'stop-' + ws.run
+      }));
     } else if (ws.checkout_state !== 'verified' || ws.state === 'uncertain') {
       if (!open) actions.append(button('Inspect', () => navigate('projects', project, key), { key: 'inspect-' + key }));
     } else {
       actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
     }
-    const status = div('stack checkout-status', workspaceBadge(ws));
-    if (sharingIssues(ws).length) status.append(text('Sharing issue', 'badge busy'));
-    const row = div('row checkout', checkoutTitle(ws, reveal, open ? status : null));
-    const item = element('article', open ? 'checkout-card expanded' : 'checkout-card', row);
-    item.id = 'checkout-' + key;
-    if (open) {
-      row.append(text(checkoutType(ws), 'checkout-kind'));
-      const body = div('checkout-panel', details(ws, reserved));
-      body.id = 'details-' + key;
-      item.append(body);
-    } else {
-      const local = endpoints(ws);
+    const local = endpoints(ws);
+    const entries = serviceEntries(ws, local);
+    const row = div('row checkout', checkoutTitle(ws, reveal));
+    if (!open) {
       const primary = local.find(e => address(ws, e)) || local[0];
       const app = privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
       const urls = div('urls', app || urlLabel(ws, primary));
       if (local.length > 1) urls.append(count('+' + (local.length - 1)));
-      const size = hasLiveRun(ws) && serviceEntries(ws, local).length;
-      if (size) {
-        const jump = button(noun(size, 'service'), () => navigate('projects', ws.project, key),
+      row.append(urls);
+    }
+    if (entries.length && hasLiveRun(ws)) {
+      const size = noun(entries.length, 'service');
+      if (reveal) {
+        row.append(div('service-count', icon('services'), size));
+      } else {
+        const jump = button(size, () => navigate('projects', ws.project, key),
           { variant: 'ghost', classes: 'service-jump', key: 'services-' + key, glyph: 'services' });
         jump.setAttribute('aria-description', clean(ws.path));
-        status.append(jump);
+        row.append(jump);
       }
-      row.append(status, urls);
     }
     row.append(actions);
+    const item = element('article', open ? 'checkout-card expanded' : 'checkout-card', row);
+    item.id = 'checkout-' + key;
+    if (open) {
+      const body = div('checkout-panel', details(ws, reserved, entries));
+      body.id = 'details-' + key;
+      item.append(body);
+    }
     return item;
   }
 
@@ -899,7 +907,7 @@
     return { home: 'Home directory', installation: 'Installation state' }[location];
   }
 
-  function details(ws, reserved) {
+  function details(ws, reserved, entries) {
     const body = div('details');
     if (hasLocalIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
     if (ws.teardown || ws.teardown_error) body.append(fields({
@@ -907,8 +915,6 @@
       ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {})
     }));
     if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
-    const local = endpoints(ws);
-    const entries = serviceEntries(ws, local);
     if (!ws.run && canStart(ws)) {
       body.append(note('This checkout has not run yet. Choose Start to review its commands and data.'), terminalStart(ws));
     }
@@ -921,7 +927,7 @@
       body.append(processGroup(ws.teardown ? 'Run hooks' : 'Startup hooks', 'run-hooks',
         hooks.map(service => ({ ws, name: service.name, service }))));
     }
-    if (privateDevice && local.length && !state.capabilities.tailnet && !state.capabilities.lan) {
+    if (privateDevice && entries.some(entry => entry.ep) && !state.capabilities.tailnet && !state.capabilities.lan) {
       body.append(note('App sharing is off for this account.'));
     }
     if (reserved.length) {
@@ -1034,7 +1040,6 @@
 
   function processGroup(title, classes, entries) {
     const heading = element('h3', 'service-label', title);
-    if (classes === 'services') heading.append(count(entries.length));
     const rows = entries.map(({ ws, name, service, ep }) => serviceRow(ws, name, service, ep));
     return element('section', 'service-group', heading, div(classes, ...rows));
   }
@@ -1115,12 +1120,13 @@
       if (detail) status.append(text(detail, 'muted'));
       if (ws.run && !preparationPending(ws)) {
         const stream = logStream(ws, name);
-        const show = button('Logs', () => logs(ws, stream),
-          { variant: 'ghost', glyph: 'logs', classes: 'service-logs', key: 'service-logs-' + ws.run + '-' + name });
-        show.setAttribute('aria-label', 'View ' + title + ' logs');
+        const show = button('View ' + title + ' logs', () => logs(ws, stream),
+          { variant: 'ghost', glyph: 'logs', only: true, classes: 'service-logs', key: 'service-logs-' + ws.run + '-' + name });
         const actions = div('actions', show);
         if (canRestart(ws, service)) {
-          actions.append(button('Restart', () => restart(ws, service), { variant: 'ghost', glyph: 'refresh', only: indexed, key: 'restart-' + ws.run + '-' + name }));
+          actions.append(button('Restart', () => restart(ws, service), {
+            variant: 'ghost', glyph: 'refresh', only: true, tooltip: 'Restart ' + title, key: 'restart-' + ws.run + '-' + name
+          }));
         }
         header.append(actions);
       }
@@ -2373,7 +2379,7 @@
   function browseWorktrees(ws) {
     const git = ws.vcs === 'git';
     const current = openDialog('Checkouts', true);
-    const refresh = button('Refresh list', load, { variant: 'ghost', glyph: 'refresh' });
+    const refresh = button('Refresh list', load, { variant: 'ghost', glyph: 'refresh', only: true });
     footer.replaceChildren(refresh, button('Done', closeDialog, { variant: 'ghost' }));
     if (canRegisterSibling(ws)) footer.append(newWorktreeButton(ws, { variant: 'primary' }));
     load();
@@ -2718,7 +2724,7 @@
       setFollow(!following);
       if (following) load(true);
     });
-    const reload = button('Refresh logs', () => load(true), { glyph: 'refresh' });
+    const reload = button('Refresh logs', () => load(true), { glyph: 'refresh', only: true });
     partial.hidden = split.hidden = pages.hidden = true;
     let missing, page, timer;
     let request = 0;
