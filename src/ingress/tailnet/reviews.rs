@@ -310,6 +310,7 @@ impl Reviewer {
                 },
                 original: None,
                 generation: ns.generation.fetch_add(1, Ordering::Release) + 1,
+                redirect: None,
             };
             let claim = match ns
                 .routes

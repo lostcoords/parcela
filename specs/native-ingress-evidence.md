@@ -21,6 +21,22 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Checkout card and disclosure motion on 2026-12-28
+
+- **B1, B3.** The checkout title, details and actions share one surface.
+  Chromium and Brave fixtures verified animated expansion and collapse,
+  reopening during a collapse, retained focus and immediate keyboard
+  toggles with reduced motion. The paired preview was checked at 1366 and
+  320 pixels. Chromium also passed the dashboard fixture on macOS.
+- **B5, N2, N5.** Standard and native forwarding checks passed on Linux
+  and macOS. Linux private checks passed. The Lostcoords UI checks passed
+  with their existing two warnings.
+- **N8, N11, partial.** Tower installed `288063c7095c` and cleared the
+  operator-approved pending Wariwari share. The CA and paired browser
+  approvals matched the preflight. The Mac received the updated JavaScript
+  and CSS over verified HTTPS. Wariwari returned HTTP 200 at `/` and `/up`
+  with zero shares.
+
 ## Dashboard layout and Lostcoords UI 0.32 on 2026-12-28
 
 - **B1, B3.** The paired dashboard previews covered Projects, an expanded

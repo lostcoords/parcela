@@ -76,6 +76,46 @@ impl Fixture {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn run_bound_share_survives_visitor_expiry_and_ends_on_withdrawal() -> Result<()> {
+    let (tx, rx) = watch::channel(());
+    let account = Uuid::new_v4();
+    let registry = Reservation::new(account, rx);
+    let lease = registry.bind(
+        account,
+        Publication {
+            run: 1,
+            revision: 1,
+        },
+        Arc::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 28173)),
+        Access::Paired,
+    )?;
+    let grants = lease.live_grants()?.clone();
+    let f = Fixture {
+        _listener: tx,
+        grants,
+        share: lease.pairing_with_deadline(None)?,
+    };
+    let (visitor, proof) = f.request();
+    assert_eq!(f.share.visitors()?[0].access_expires_in, None);
+    f.share.approve(visitor)?;
+    let access = first_cookie(&f.result(&navigation(ENTER, Some(&proof)), "one"));
+    for _ in 0..=900 {
+        advance(Duration::from_secs(4)).await;
+        assert!(f.share.renew());
+    }
+    assert!(
+        f.grants
+            .check(navigation("/", Some(&access)).headers(), "one")
+            .is_none()
+    );
+    assert!(f.share.visitors()?.is_empty());
+    let _ = f.request();
+    f.share.withdraw().await?;
+    assert!(registry.current().is_none());
+    Ok(())
+}
+
 fn navigation(path: &str, proof: Option<&str>) -> Request<Payload> {
     let mut builder = Request::builder()
         .uri(path)
@@ -276,7 +316,11 @@ async fn backend_loss_permanently_revokes_owner_pending_decisions_and_streams() 
     let (id, proof) = f.request();
     let pending = f.share.visitors()?;
     assert!(pending[0].request_expires_in.unwrap() <= 300);
-    assert!(pending[0].access_expires_in > 3500);
+    assert!(
+        pending[0]
+            .access_expires_in
+            .is_some_and(|expiry| expiry > 3500)
+    );
     f.share.approve(id)?;
     let active = first_cookie(&f.result(&navigation(ENTER, Some(&proof)), "one"));
     let (cookie_name, _) = active.split_once('=').unwrap();

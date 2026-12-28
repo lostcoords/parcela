@@ -250,8 +250,9 @@ impl Agent {
             } => {
                 let plan = self.share_plan(&item, *run, service, *audience)?;
                 publication = Some((plan.handle, plan.revision));
-                sharing =
-                    json!({"url":plan.url,"service":service,"duration":3600,"audience":audience});
+                let duration =
+                    (*audience == Audience::Lan).then(|| Audience::LAN_DURATION.as_secs());
+                sharing = json!({"url":plan.url,"service":service,"duration":duration,"audience":audience});
             }
             Intent::Unshare { run, share } => {
                 ensure!(item.lease == Some(*run), "run_changed");

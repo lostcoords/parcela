@@ -25,6 +25,7 @@ const OFFER: &str = "__Host-parcela-offer";
 const REQUEST: &str = "/_parcela/request";
 const ENTER: &str = "/_parcela/enter";
 const REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
+const VISITOR_TTL: Duration = Duration::from_secs(3600);
 const MAX_VISITORS: usize = 128;
 
 /// The owner API exposes no cookie, cookie digest, path or request headers.
@@ -44,7 +45,7 @@ pub struct Visitor {
     pub code: Option<String>,
     pub state: VisitorState,
     pub request_expires_in: Option<u64>,
-    pub access_expires_in: u64,
+    pub access_expires_in: Option<u64>,
     pub last_app_response: Option<AppResponse>,
 }
 
@@ -63,7 +64,7 @@ struct Browser {
 }
 
 pub(super) struct Visitors {
-    end: Deadline,
+    end: Option<Deadline>,
     browsers: BTreeMap<Uuid, Browser>,
     attempts: Vec<(String, Deadline)>,
 }
@@ -92,17 +93,26 @@ impl Lease {
     /// Consume the private publication. An owner may not mix manually
     /// issued grants with the visitor approval ceremony.
     pub fn pairing(self, duration: Duration) -> Result<Pairing> {
-        let grants = self.live_grants()?;
         ensure!(
             duration.as_secs() > 0 && duration <= Duration::from_secs(12 * 3600),
             "invalid share duration"
         );
+        self.pairing_with_deadline(Some(Deadline::after(duration)?))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(crate) fn pair_until_stopped(self) -> Result<Pairing> {
+        self.pairing_with_deadline(None)
+    }
+
+    fn pairing_with_deadline(self, end: Option<Deadline>) -> Result<Pairing> {
+        let grants = self.live_grants()?;
         ensure!(
             grants.entries.lock().expect("grant table").is_empty(),
             "already granted"
         );
         let visitors = Arc::new(Mutex::new(Visitors {
-            end: Deadline::after(duration)?,
+            end,
             browsers: BTreeMap::new(),
             attempts: Vec::new(),
         }));
@@ -143,14 +153,13 @@ impl Pairing {
                     state,
                     code,
                     last_app_response,
-                    request_expires_in: (state != VisitorState::Active).then(|| {
-                        browser
-                            .expires
-                            .remaining()
-                            .min(visitors.end.remaining())
-                            .as_secs()
-                    }),
-                    access_expires_in: visitors.end.remaining().as_secs(),
+                    request_expires_in: (state != VisitorState::Active)
+                        .then(|| visitors.cap(browser.expires).remaining().as_secs()),
+                    access_expires_in: if state == VisitorState::Active {
+                        Some(browser.expires.remaining().as_secs())
+                    } else {
+                        visitors.end.map(|end| end.remaining().as_secs())
+                    },
                 })
             })
             .collect())
@@ -182,14 +191,12 @@ impl Pairing {
         Ok(())
     }
 
-    pub fn remaining(&self) -> Duration {
-        self.current()
-            .map(|v| v.end.remaining())
-            .unwrap_or_default()
+    pub(crate) fn live(&self) -> bool {
+        self.current().is_ok()
     }
 
     pub fn renew(&self) -> bool {
-        !self.remaining().is_zero() && self.lease.renew()
+        self.live() && self.lease.renew()
     }
 
     pub(crate) fn receipt(&self) -> crate::ingress::Drain {
@@ -211,8 +218,12 @@ fn code() -> String {
 }
 
 impl Visitors {
+    fn cap(&self, deadline: Deadline) -> Deadline {
+        self.end.map_or(deadline, |end| deadline.capped(end))
+    }
+
     fn refresh(&mut self) -> Result<()> {
-        ensure!(self.end.live(), "share expired");
+        ensure!(self.end.is_none_or(Deadline::live), "share expired");
         self.browsers.retain(|_, b| b.expires.live());
         self.attempts.retain(|(_, expiry)| expiry.live());
         Ok(())
@@ -293,11 +304,15 @@ impl Visitors {
             (Phase::Requested(code), ENTER) => Ok(pages::waiting(code)),
             (Phase::Approved(_), ENTER) => {
                 let access = token();
-                let grant = grants.issue(peer, &access, self.end)?;
+                let expires = match self.end {
+                    Some(end) => end,
+                    None => Deadline::after(VISITOR_TTL)?,
+                };
+                let grant = grants.issue(peer, &access, expires)?;
                 let browser = self.browsers.get_mut(&id).expect("known visitor");
                 browser.phase = Phase::Active(grant);
-                browser.expires = self.end;
-                Ok(pages::enter(&access, self.end.remaining()))
+                browser.expires = expires;
+                Ok(pages::enter(&access, expires.remaining()))
             }
             _ => anyhow::bail!("invalid visitor transition"),
         }

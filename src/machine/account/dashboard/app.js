@@ -447,7 +447,9 @@
     nextExpiry = Infinity;
     for (const ws of state.workspaces) {
       for (const share of currentGrants(ws)) {
-        if (shareState(share) === 'published') nextExpiry = Math.min(nextExpiry, share.expires_at * 1000);
+        if (shareState(share) === 'published' && Number.isSafeInteger(share.expires_at)) {
+          nextExpiry = Math.min(nextExpiry, share.expires_at * 1000);
+        }
       }
     }
     // Snapshot once before replacing the list, even with many open checkouts.
@@ -1170,8 +1172,9 @@
       ep.route !== 'published' ? text(label(ep.route), 'route-state') : null), urlLabel(ws, ep, true));
     info.append(local);
     if (share) {
+      const link = sharedApp(ws, share, true);
       const shared = div('address', div('audience', text(networkName(share)), text(label(shareState(share)), 'route-state')),
-        sharedApp(ws, share, true) || code(clean(share.url)));
+        div('stack', link || code(clean(share.url)), link ? shortApp(share) : null));
       info.append(shared);
     }
     if (controls && !offerShare) info.append(controls);
@@ -1186,7 +1189,7 @@
       Sharing: share ? audience(share) + ' · ' + clean(shareState(share)) : 'Private to this machine',
       ...(share ? {
         'Browser access': 'Separate approval for each browser. The app may also require sign-in.',
-        'Access ends': expiry(share.expires_at)
+        'Sharing ends': shareEnd(share)
       } : {}),
       'Next step': routeHelp(ws, ep)
     }));
@@ -1236,8 +1239,10 @@
 
   const expiry = seconds => new Date(seconds * 1000).toLocaleString();
   const live = share => share && ['announcing', 'verifying', 'published'].includes(share.state);
+  const runBound = share => share.audience === 'tailnet' && share.expires_at === null;
+  const shareEnd = share => runBound(share) ? 'When the run stops or sharing ends' : expiry(share.expires_at);
   const shareState = share => share.state === 'published' &&
-    !(Number.isSafeInteger(share.expires_at) && share.expires_at * 1000 > Date.now()) ? 'expired' : share.state;
+    !runBound(share) && !(Number.isSafeInteger(share.expires_at) && share.expires_at * 1000 > Date.now()) ? 'expired' : share.state;
   const currentGrants = ws => (ws.shares || []).filter(s => ws.active && s.run === ws.run);
   const grantsFor = (ws, ep) => currentGrants(ws).filter(s => s.service === ep.service);
   const networkName = share => share.audience === 'lan' ? 'LAN' : 'Tailscale';
@@ -1292,9 +1297,11 @@
   }
 
   function grantFields(share, link) {
+    const short = link && shortApp(share);
     return fields({
       Service: code(clean(share.service)), Audience: audience(share),
-      Address: link || code(clean(share.url)), 'Access ends': expiry(share.expires_at),
+      Address: link || code(clean(share.url)), 'Sharing ends': shareEnd(share),
+      ...(short ? { 'Short address': short } : {}),
       ...(share.certificate ? { 'App certificate expires': expiry(share.certificate.expires_at) } : {})
     });
   }
@@ -1378,8 +1385,7 @@
   // depend on a local network and a separate trust decision.
   function sharedApp(ws, share, full = false) {
     if (!ws.ready || share.run !== ws.run || share.audience !== 'tailnet' ||
-        share.state !== 'published' || !Number.isSafeInteger(share.expires_at) ||
-        share.expires_at * 1000 <= Date.now()) return null;
+        shareState(share) !== 'published') return null;
     const ep = endpoints(ws).find(entry => entry.service === share.service);
     if (!ep || !publishedOnHost(ep) || !currentEndpointUrl(ws, ep) || ep.tailnet_candidate !== share.url) return null;
     let url;
@@ -1389,14 +1395,27 @@
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
     const link = appLink(url.origin, 'open-shared-' + share.id, 'Open shared app', full ? code(url.origin) : null);
     link.setAttribute('aria-description', clean(ws.name) + ' · ' + clean(share.service) + ' · ' + url.origin);
-    link.dataset.expires = share.expires_at * 1000;
-    link.addEventListener('click', event => {
-      if (Date.now() >= share.expires_at * 1000) {
-        event.preventDefault();
-        renderContent();
-      }
-    });
+    if (!runBound(share)) {
+      link.dataset.expires = share.expires_at * 1000;
+      link.addEventListener('click', event => {
+        if (shareState(share) !== 'published') {
+          event.preventDefault();
+          renderContent();
+        }
+      });
+    }
     return link;
+  }
+
+  function shortApp(share) {
+    if (!share.short_url) return null;
+    let url;
+    try { url = new URL(share.short_url); } catch { return null; }
+    const canonical = new URL(share.url).hostname.split('.').slice(1).join('.');
+    const [label, ...zone] = url.hostname.split('.');
+    if (url.origin !== share.short_url || url.protocol !== 'https:' || url.port ||
+        zone.join('.') !== canonical || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return null;
+    return appLink(url.origin, 'open-short-' + share.id, 'Open short address', code(url.origin));
   }
 
   function shareAdvice(share) {
@@ -1963,7 +1982,8 @@
       } else if (action === 'share') {
         if (!review.sharing || review.sharing.service !== params.service || review.sharing.audience !== params.audience) throw new Error('The selected service changed.');
         panel.append(fields({ Audience: audience(review.sharing), Address: code(clean(review.sharing.url)),
-          Duration: String(review.sharing.duration / 60) + ' minutes' }));
+          Duration: review.sharing.duration === null && params.audience === 'tailnet'
+            ? 'Until stopped' : String(review.sharing.duration / 60) + ' minutes' }));
       } else if (action === 'unshare' || action === 'visitor') {
         const share = action === 'visitor' ? review.sharing?.share : review.sharing;
         if (!share || share.id !== params.share || share.run !== params.run) throw new Error('This share has changed.');

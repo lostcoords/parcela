@@ -29,8 +29,6 @@ use uuid::Uuid;
 #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
 mod tailnet;
 
-const DURATION: Duration = Duration::from_secs(3600);
-
 pub(super) struct Network {
     listener: Mutex<Weak<Listener>>,
     permissions: Mutex<HashMap<Uuid, watch::Sender<()>>>,
@@ -263,12 +261,13 @@ impl Directory {
             claim: listener.reserve(&name.hostname, &self.registry, &entry.claim)?,
             listener,
         };
+        let duration = Audience::LAN_DURATION;
         let expires_at =
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + DURATION.as_secs();
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + duration.as_secs();
         let pairing = alias
             .claim
             .bind(invite.publication, Arc::new(app), Access::Paired)?
-            .pair_lan(DURATION, self.issuer.public_anchor())?;
+            .pair_lan(duration, self.issuer.public_anchor())?;
         let ad = alias
             .listener
             .advertise(&name.hostname)
@@ -306,7 +305,8 @@ impl Directory {
                 service: invite.service,
                 audience: Audience::Lan,
                 url: name.url(port),
-                expires_at,
+                expires_at: Some(expires_at),
+                short_url: None,
                 state: "announcing".to_owned(),
             },
             active: Some(Active {
@@ -325,6 +325,14 @@ impl Directory {
 }
 
 impl Endpoint {
+    fn short_url(&self) -> Option<String> {
+        match self {
+            Self::Lan(_) => None,
+            #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+            Self::Tailnet(route) => route.short_url(),
+        }
+    }
+
     fn readiness(&self) -> std::result::Result<(bool, Option<Status>), &'static str> {
         match self {
             Self::Lan(lan) => {
@@ -360,21 +368,24 @@ impl Share {
         }
         if let Some(active) = &self.active {
             let readiness = active.endpoint.readiness().and_then(|ready| {
-                if active.pairing.remaining().is_zero() || (pulse && !active.pairing.renew()) {
-                    Err("ended")
+                let live = if pulse {
+                    active.pairing.renew()
                 } else {
-                    Ok(ready)
-                }
+                    active.pairing.live()
+                };
+                if !live { Err("ended") } else { Ok(ready) }
             });
             match readiness {
                 Err(reason) => {
                     self.status.state = reason.into();
                     self.status.certificate = None;
+                    self.status.short_url = None;
                     self.active = None;
                 }
                 Ok((true, certificate)) => {
                     self.status.state = "published".into();
                     self.status.certificate = certificate;
+                    self.status.short_url = active.endpoint.short_url();
                 }
                 Ok((false, _)) => {}
             }

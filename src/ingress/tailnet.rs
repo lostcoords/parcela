@@ -288,6 +288,7 @@ impl Listener {
             destination,
             original: None,
             generation: 0,
+            redirect: None,
         })
     }
 
@@ -523,6 +524,32 @@ impl App {
 #[cfg(any(test, all(target_os = "linux", feature = "native-tailnet")))]
 impl Listener {
     pub(crate) fn alias(&self, name: &str, app: &App, service: Option<Service>) -> Result<Claim> {
+        self.reserve_alias(name, app, service, None)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(crate) fn short_redirect(
+        &self,
+        name: &str,
+        app: &App,
+        canonical: &Claim,
+        ready: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Claim> {
+        ensure!(
+            canonical.id == app.binding && canonical.account == app.account,
+            "wrong alias target"
+        );
+        let redirect = super::lease::AppRedirect::new(canonical, ready);
+        self.reserve_alias(name, app, None, Some(redirect))
+    }
+
+    fn reserve_alias(
+        &self,
+        name: &str,
+        app: &App,
+        service: Option<Service>,
+        redirect: Option<super::lease::AppRedirect>,
+    ) -> Result<Claim> {
         let mut target = self.target(name, app.account, service)?;
         ensure!(app.live(), "binding_changed");
         let mut names = self.edge.routes.names.write().expect("private routes");
@@ -535,6 +562,7 @@ impl Listener {
         // at accept so a delayed ClientHello cannot reach a later alias.
         target.generation = self.generation.fetch_add(1, Ordering::Release) + 1;
         target.original = Some(Box::new(app.original.clone()));
+        target.redirect = redirect;
         let entry = Arc::new(Entry::new(
             Binding::Tailnet(target),
             app.binding,
@@ -568,6 +596,7 @@ pub(super) struct Target {
     destination: Destination,
     original: Option<Box<super::lease::Route>>,
     generation: u64,
+    pub(super) redirect: Option<super::lease::AppRedirect>,
 }
 
 impl Target {
@@ -615,9 +644,15 @@ impl Target {
                 if id == s.publication && fqdn == name && s.ips.contains(&dst) => {}
             _ => return None,
         }
-        let grants = reservation.current()?.grants?;
-        if grants.is_preview() != matches!(self.destination, Destination::Preview { .. }) {
-            return None;
+        if let Some(redirect) = &self.redirect {
+            if !redirect.live() {
+                return None;
+            }
+        } else {
+            let grants = reservation.current()?.grants?;
+            if grants.is_preview() != matches!(self.destination, Destination::Preview { .. }) {
+                return None;
+            }
         }
         Some((
             policy::Sni::private(name)?,
@@ -649,6 +684,55 @@ mod tests {
             Arc::new(rustls::server::ResolvesServerCertUsingSni::new()),
             Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         )
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[test]
+    fn short_name_redirect_is_only_live_with_its_original_publication() -> Result<()> {
+        let (edge, _lifetime) = Edge::new(
+            1443,
+            Arc::new(rustls::server::ResolvesServerCertUsingSni::new()),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )?;
+        let local = edge.routes;
+        let owner = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let claim = local.reserve_for("store.localhost", owner, binding, 1, Some(Access::Local))?;
+        let backend = Arc::new("127.0.0.1:1".parse::<SocketAddrV4>()?);
+        let publication = Publication {
+            run: 1,
+            revision: 1,
+        };
+        let _local = claim.bind(publication, backend.clone(), Access::Local)?;
+        let app = App::pin(&local, &claim, owner, binding)?;
+        let listener = listener(Naming::Domains(HashMap::from([(
+            owner,
+            "dev.example".into(),
+        )])))?;
+        let canonical = listener.alias("store-abcdefghij.dev.example", &app, None)?;
+        let alias =
+            listener.short_redirect("store.dev.example", &app, &canonical, Arc::new(|| true))?;
+        let entry = listener.edge.routes.entry("store.dev.example").unwrap();
+        let redirect = entry.reservation.app_redirect.as_ref().unwrap();
+        let path = "/a?q=1".parse()?;
+        assert!(redirect.location(&path).is_none());
+        assert!(
+            alias
+                .bind(publication, backend.clone(), Access::Paired)
+                .is_err()
+        );
+        let lease = canonical.bind(publication, backend.clone(), Access::Paired)?;
+        assert_eq!(
+            redirect.location(&path).unwrap(),
+            "https://store-abcdefghij.dev.example/a?q=1"
+        );
+        drop(lease);
+        listener.release(&canonical);
+        assert!(redirect.location(&path).is_none());
+        let replacement = listener.alias("store-abcdefghij.dev.example", &app, None)?;
+        let _replacement = replacement.bind(publication, backend, Access::Paired)?;
+        assert!(redirect.location(&path).is_none());
+        Ok(())
     }
 
     fn service(id: u64, ip: &str) -> Option<Service> {

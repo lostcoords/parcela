@@ -25,10 +25,49 @@ pub struct Publication {
 
 pub(super) struct Reservation {
     pub shortcut: Option<Arc<super::shortcut::Shortcut>>,
+    #[cfg(feature = "private-ingress")]
+    pub app_redirect: Option<AppRedirect>,
     account: Uuid,
     listener: watch::Receiver<()>,
     slot: Mutex<Option<Route>>,
     source_run: Option<u64>,
+}
+
+#[cfg(feature = "private-ingress")]
+#[derive(Clone)]
+pub(super) struct AppRedirect {
+    name: String,
+    destination: std::sync::Weak<Reservation>,
+    ready: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+#[cfg(feature = "private-ingress")]
+impl AppRedirect {
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(super) fn new(claim: &super::Claim, ready: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Self {
+            name: claim.name.clone(),
+            destination: claim.reservation.clone(),
+            ready,
+        }
+    }
+
+    pub fn location(&self, uri: &hyper::Uri) -> Option<hyper::header::HeaderValue> {
+        if !self.live() {
+            return None;
+        }
+        let path = uri.path_and_query().map_or("/", |value| value.as_str());
+        format!("https://{}{path}", self.name).parse().ok()
+    }
+
+    pub(super) fn live(&self) -> bool {
+        (self.ready)()
+            && self
+                .destination
+                .upgrade()
+                .and_then(|slot| slot.current())
+                .is_some_and(|route| route.grants.is_some())
+    }
 }
 
 /// A backend going away ends this publication, even if the same socket
@@ -117,6 +156,11 @@ impl Reservation {
                 Binding::Shortcut(shortcut) => Some(shortcut.clone()),
                 _ => None,
             },
+            #[cfg(feature = "private-ingress")]
+            app_redirect: match binding {
+                Binding::Tailnet(target) => target.redirect.clone(),
+                _ => None,
+            },
             slot: Mutex::new(None),
             // Every private alias belongs to one local publication.
             // A replacement must explicitly request a new alias.
@@ -155,6 +199,8 @@ impl Reservation {
             "listener stopped"
         );
         ensure!(account == self.account, "wrong account for this name");
+        #[cfg(feature = "private-ingress")]
+        ensure!(self.app_redirect.is_none(), "redirect-only name");
         ensure!(
             publication.run > 0 && publication.revision > 0,
             "invalid publication"

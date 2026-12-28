@@ -210,7 +210,7 @@ async function respond(route) {
       approvals.set(approval, { ...data.command, workspace: ws.workspace });
       const { action: intent, params } = data.command;
       const sharing = intent === 'visitor' ? { share: exampleShare, visitor: exampleVisitors.find(v => v.id === params.visitor), decision: params.decision } :
-        intent === 'share' ? { ...exampleShare, duration: 3600, audience: params.audience,
+        intent === 'share' ? { ...exampleShare, duration: params.audience === 'tailnet' ? null : 3600, audience: params.audience,
           url: params.audience === 'tailnet' ? ws.endpoints.find(ep => ep.service === params.service).tailnet_candidate : exampleShare.url }
           : intent === 'unshare' ? exampleShare : null;
       if (intent === 'worktree') {
@@ -2004,12 +2004,14 @@ try {
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
   await click('Share on Tailscale', pairedShareAction);
+  await dialog.getByText('Until stopped', { exact: true }).waitFor();
   await confirm('Share on Tailscale', manage + 'share', { run, service: 'web', audience: 'tailnet' });
   await page.getByRole('heading', { name: 'Browser access', exact: true }).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Open shared app', exact: true }).count(), 0);
-  workspaces[0].shares[0].state = 'published';
+  Object.assign(workspaces[0].shares[0], { state: 'published', expires_at: null, short_url: 'https://storefront.example.test' });
   await click('Refresh');
   await page.getByRole('link', { name: 'Open shared app', exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Open short address', exact: true }).getAttribute('href'), 'https://storefront.example.test');
   workspaces[0].shares = [];
   await nav('Projects');
   await click('Refresh');

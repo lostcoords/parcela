@@ -99,15 +99,18 @@ For one approved endpoint, use **Share on Tailscale** in the dashboard or
 `parcela share tailnet SERVICE`. For the [LAN path](native-lan.md) use
 `parcela share lan SERVICE` and verify the installation trust fingerprint
 separately. A single endpoint can have one external audience. End the old
-grant before changing audiences. Repeating an active grant preserves its
-deadline.
+grant before changing audiences. A tailnet share stays available until the
+run stops, the owner ends sharing or the edge loses the required evidence.
+Repeating a share keeps its original grant. Visitor approvals remain
+time-limited. LAN sharing keeps its existing one-hour limit.
 
 Wait for `shares[].state` to reach `published`. Send the exact URL
 privately. In **Browser access**, compare the visitor code and identity
 before approving access. A paired control device still needs app approval.
 Paired dashboards label local URLs **Host only**. A `.localhost` link
 would address the browser's own computer. Use **Manage access** and
-**Open shared app** for a published tailnet grant. The link opens a
+**Open shared app** for a published tailnet grant. An operator-assigned
+short address redirects to that exact app. The link opens a
 separate tab. This does not enroll a visitor or send a sign-in token.
 Each visitor can be revoked separately. An operator policy, a domain name
 or a network login alone cannot authorize the browser.

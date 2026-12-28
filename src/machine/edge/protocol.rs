@@ -158,6 +158,10 @@ pub enum Audience {
     Tailnet,
 }
 
+impl Audience {
+    pub(crate) const LAN_DURATION: std::time::Duration = std::time::Duration::from_secs(3600);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -176,7 +180,9 @@ pub struct Shared {
     pub audience: Audience,
     pub url: String,
     pub state: String,
-    pub expires_at: u64,
+    pub expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_url: Option<String>,
     /// Only the owning enrollment receives operator certificate health.
     /// The grant stays published while its existing chain remains valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,7 +273,8 @@ mod tests {
                     audience,
                     url: "https://app.example".into(),
                     state: state.into(),
-                    expires_at: 70,
+                    expires_at: Some(70),
+                    short_url: None,
                     certificate: None,
                 };
                 assert!(grant.check_audience(audience).is_ok());

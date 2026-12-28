@@ -95,6 +95,9 @@ struct AssignedZone {
     certificate: PathBuf,
     /// Path to the edge-owned private key at `/var/lib/parcela/edge/certificates/<suffix>/key.pem`.
     key: PathBuf,
+    /// Canonical labels with discriminators mapped to stable short labels in this zone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    aliases: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +157,7 @@ impl Selection {
                 suffix: z.suffix.clone(),
                 certificate: z.certificate.clone(),
                 key: z.key.clone(),
+                aliases: z.aliases.clone(),
             };
             ensure!(
                 zones.insert(owner(&z.owner)?, zone).is_none(),

@@ -116,7 +116,8 @@ services:
         audience: Audience::Lan,
         url: "https://demo-abcdefghij.local:32443".into(),
         state: "announcing".into(),
-        expires_at: 1800000000,
+        expires_at: Some(1800000000),
+        short_url: None,
         certificate: None,
     };
     agent.routes.write().unwrap().shares = vec![

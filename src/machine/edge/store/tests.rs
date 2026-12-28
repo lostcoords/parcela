@@ -704,6 +704,7 @@ fn tailnet_names_use_only_the_enrolled_endpoint_and_exact_selected_zone() -> Res
     policy.zones.insert(
         owner.id,
         crate::machine::policy::Zone {
+            aliases: Default::default(),
             suffix: long.clone(),
             certificate: "cert".into(),
             key: "key".into(),

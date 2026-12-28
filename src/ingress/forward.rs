@@ -206,6 +206,25 @@ pub(super) async fn handle(
         };
         return shortcut.handle(req, conn.port).await;
     }
+    #[cfg(feature = "private-ingress")]
+    if let Some(redirect) = &conn.reservation.app_redirect {
+        if !matches!(*req.method(), Method::GET | Method::HEAD) {
+            return empty(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let Some(_permit) = conn.streams.take() else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let Some(location) = redirect.location(req.uri()) else {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let mut reply = empty(StatusCode::TEMPORARY_REDIRECT);
+        reply.headers_mut().insert(header::LOCATION, location);
+        reply.headers_mut().insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        return reply;
+    }
     let Some(route) = conn.reservation.current() else {
         return unavailable(&req, &conn);
     };

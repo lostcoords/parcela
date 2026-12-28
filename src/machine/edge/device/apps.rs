@@ -205,6 +205,14 @@ struct Admission {
     slot: Slot,
     alias: OnceLock<Claim>,
     domain: Option<Arc<Domain>>,
+    short: Option<ShortName>,
+}
+
+struct ShortName {
+    hostname: String,
+    domain: Arc<Domain>,
+    slot: Slot,
+    claim: OnceLock<Claim>,
 }
 
 impl Admission {
@@ -215,6 +223,12 @@ impl Admission {
     }
 
     fn retire(&self) {
+        if let Some(short) = &self.short {
+            if let Some(claim) = short.claim.get() {
+                self.listener.release(claim);
+            }
+            self.certs.remove(&short.slot);
+        }
         if let Some(claim) = self.alias.get() {
             self.listener.release(claim);
         }
@@ -277,6 +291,12 @@ impl Prepared {
     pub(in crate::machine::edge) fn slot(&self) -> Slot {
         self.admission.slot.clone()
     }
+
+    pub(in crate::machine::edge) fn short_url(&self) -> Option<String> {
+        let short = self.admission.short.as_ref()?;
+        (short.claim.get().is_some() && short.domain.current() && short.slot.current().is_some())
+            .then(|| format!("https://{}", short.hostname))
+    }
 }
 
 impl Drop for Prepared {
@@ -332,12 +352,13 @@ impl Worker {
                 refresh(self.device.clone(), slot.clone(), self.publication).await
             }
             Assignment::Domain(zone) => {
-                slot.load_operator(
-                    zone,
-                    &roots(),
-                    &rustls::crypto::aws_lc_rs::default_provider(),
-                )
-                .await
+                let roots = roots();
+                let provider = rustls::crypto::aws_lc_rs::default_provider();
+                slot.load_operator(zone, &roots, &provider).await?;
+                if let Some(short) = &self.admission.short {
+                    short.slot.load_operator(zone, &roots, &provider).await?;
+                }
+                Ok(())
             }
         }
     }
@@ -346,6 +367,9 @@ impl Worker {
         self.verify().await?;
         if let Some(domain) = &self.admission.domain {
             domain.refresh().await?;
+        }
+        if let Some(short) = &self.admission.short {
+            short.domain.refresh().await?;
         }
         self.certificate()
             .await
@@ -370,6 +394,23 @@ impl Worker {
             .admission
             .listener
             .alias(&self.name, &self.admission.app, service)?;
+        if let Some(short) = &self.admission.short {
+            let domain = short.domain.clone();
+            let slot = short.slot.clone();
+            let redirect = self.admission.listener.short_redirect(
+                &short.hostname,
+                &self.admission.app,
+                &claim,
+                Arc::new(move || domain.current() && slot.current().is_some()),
+            );
+            match redirect {
+                Ok(redirect) => assert!(short.claim.set(redirect).is_ok()),
+                Err(error) => {
+                    self.admission.listener.release(&claim);
+                    return Err(error);
+                }
+            }
+        }
         self.admission
             .alias
             .set(claim)
@@ -404,7 +445,14 @@ impl Worker {
         loop {
             if let Some(domain) = &self.admission.domain {
                 sleep(domain.refresh_in()).await;
-                domain.refresh().await?;
+                let refresh_short = async {
+                    if let Some(short) = &self.admission.short
+                        && short.domain.current()
+                    {
+                        let _ = short.domain.refresh().await;
+                    }
+                };
+                tokio::join!(domain.refresh(), refresh_short).0?;
             } else {
                 sleep(Duration::from_secs(2)).await;
                 self.verify().await?;
@@ -533,6 +581,26 @@ impl Service {
         );
         let ticket = self.apps.acquire(grant, binding, &hostname)?;
         let slot = online.certs.reserve(&hostname, binding)?;
+        let short = online
+            .policy
+            .zones
+            .get(&owner)
+            .and_then(|zone| zone.short_name(&hostname));
+        let short = match short {
+            Some(hostname) => match online.certs.reserve(&hostname, binding) {
+                Ok(short_slot) => Some(ShortName {
+                    domain: Arc::new(Domain::new(owner, &hostname, &online.policy.device.ips)),
+                    hostname,
+                    slot: short_slot,
+                    claim: OnceLock::new(),
+                }),
+                Err(error) => {
+                    online.certs.remove(&slot);
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
         let domain = matches!(assignment, Assignment::Domain(_))
             .then(|| Arc::new(Domain::new(owner, &hostname, &online.policy.device.ips)));
         let worker = Worker {
@@ -547,6 +615,7 @@ impl Service {
                 slot,
                 alias: OnceLock::new(),
                 domain,
+                short,
             }),
             device: online.device.clone(),
             expected: online.policy.device.clone(),
@@ -630,6 +699,7 @@ mod tests {
         policy.zones.insert(
             owner,
             Zone {
+                aliases: Default::default(),
                 suffix: "dev.example".into(),
                 certificate: dir.join("chain.pem"),
                 key: dir.join("key.pem"),

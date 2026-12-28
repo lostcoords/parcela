@@ -179,6 +179,8 @@ pub(super) fn grant(view: View, value: &Value, share: &Value) -> Vec<String> {
     let until = expiry(&share["expires_at"]);
     if !until.is_empty() {
         lines.push(format!("  Grant expires {until}"));
+    } else if get("audience") == "tailnet" && share.get("expires_at").is_some_and(Value::is_null) {
+        lines.push("  Until the run stops or sharing ends".into());
     }
     if let (Some(workspace), Some(run), Some(grant)) = (
         value["workspace"].as_str(),

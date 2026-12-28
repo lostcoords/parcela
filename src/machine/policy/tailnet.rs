@@ -29,9 +29,21 @@ pub struct Zone {
     pub suffix: String,
     pub certificate: PathBuf,
     pub key: PathBuf,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl Zone {
+    pub(in crate::machine) fn short_name(&self, hostname: &str) -> Option<String> {
+        let (label, zone) = hostname.split_once('.')?;
+        if zone != self.suffix {
+            return None;
+        }
+        self.aliases
+            .get(label)
+            .map(|alias| format!("{alias}.{zone}"))
+    }
+
     /// Operator-provided material dedicated to this zone. The edge owns
     /// the single-link PEM files. Operator::load enforces an edge-private
     /// key (0400/0600), safe ancestry, SAN scope and independent trust.
@@ -62,6 +74,23 @@ impl Zone {
             self.certificate.as_os_str() == base.join("chain.pem").as_os_str()
                 && self.key.as_os_str() == base.join("key.pem").as_os_str(),
             "zone certificate and key must use {EDGE_STATE}/certificates/<suffix>/chain.pem and key.pem"
+        );
+        let mut short = BTreeSet::new();
+        let reserved = |label: &str| {
+            label
+                .rsplit_once('-')
+                .is_some_and(|(stem, tag)| !stem.is_empty() && opaque(tag, "", 10))
+        };
+        ensure!(
+            self.aliases.iter().all(|(canonical, alias)| {
+                dns_label(canonical).is_ok()
+                    && dns_label(alias).is_ok()
+                    && canonical.len().max(alias.len()) + 1 + zone.len() <= 253
+                    && reserved(canonical)
+                    && !reserved(alias)
+                    && short.insert(alias)
+            }),
+            "invalid or conflicting tailnet short name"
         );
         Ok(())
     }

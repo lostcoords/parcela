@@ -57,7 +57,7 @@ impl Pending {
         let pairing = route
             .claim()
             .bind(self.invite.publication, Arc::new(app), Access::Paired)
-            .and_then(|lease| lease.pairing(DURATION - elapsed))
+            .and_then(|lease| lease.pair_until_stopped())
             .map_err(|_| "private_route_lost")?;
         self.drains.track(
             self.grant.owner,
@@ -87,8 +87,6 @@ impl Directory {
         ensure!(invite.local.live(), "binding_changed");
         let id = Uuid::new_v4();
         let started = ipc::stamp()?;
-        let expires_at =
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + DURATION.as_secs();
         let grant = Grant {
             owner,
             run: invite.run,
@@ -110,7 +108,8 @@ impl Directory {
                 audience: Audience::Tailnet,
                 service: invite.service.clone(),
                 url: host.url(443),
-                expires_at,
+                expires_at: None,
+                short_url: None,
                 state: "verifying".into(),
                 certificate: None,
             },

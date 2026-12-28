@@ -91,6 +91,13 @@
     "AssignedZone": {
       "additionalProperties": false,
       "properties": {
+        "aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Canonical labels with discriminators mapped to stable short labels in this zone.",
+          "type": "object"
+        },
         "certificate": {
           "description": "Edge-owned PEM chain at `/var/lib/parcela/edge/certificates/<suffix>/chain.pem`.",
           "type": "string"
