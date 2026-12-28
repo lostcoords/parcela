@@ -125,18 +125,27 @@ export function deviceBrowser(page, host, account) {
         await state();
         assert(await sessionCookie());
         break;
+      case 'pair-link': {
+        proofs.length = 0;
+        await visit('/sign-in#pair=' + invitation.link);
+        const approve = page.getByRole('button', { name: 'Approve this browser' });
+        await approve.waitFor();
+        assert.equal(new URL(page.url()).hash, '');
+        assert.deepEqual(proofs, []);
+        assert(!await sessionCookie());
+        await approve.click();
+        await dashboard();
+        assert(await page.locator('output').isHidden());
+        break;
+      }
       case 'pair': {
         if (page.url() === 'about:blank') await step('start');
         proofs.length = 0;
         assert(/^[a-f0-9]{32}$/.test(invitation?.link), 'expected an invitation link');
         assert(/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(invitation.code),
           'expected an eight-letter pairing code');
-        if (account === 'alice') {
-          await visit('/sign-in#pair=' + invitation.link);
-        } else {
-          await page.getByLabel('Pairing code').fill(invitation.code);
-          await pair.click();
-        }
+        await page.getByLabel('Pairing code').fill(invitation.code);
+        await pair.click();
         const output = page.locator('output');
         await output.waitFor();
         const code = await output.innerText();

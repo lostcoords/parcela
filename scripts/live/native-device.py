@@ -261,6 +261,10 @@ def approve(browser, host, *, cancel=False, competing=False, replacing=False):
                 code = invitation["code"]
                 other_code = ("C" if code.startswith("B") else "B") + code[1:]
                 second_browser.step("wrong-invitation", {"code": other_code})
+        if login == "alice" and not cancel:
+            browser.step("pair-link", invitation)
+            assert terminal.proc.wait(timeout=15) == 0
+            return
         code = browser.step("pair", invitation)
         identity = terminal.read("Enter cancels")
         assert code in identity and f"vm-peer-{browser.peer} (user {200+browser.peer})" in identity

@@ -35,6 +35,7 @@ pub enum Check {
     },
     Cancel(Uuid),
     Current(Uuid),
+    PairingMethod(Uuid),
     Stage {
         visitor: Uuid,
         binding: Binding,
@@ -61,6 +62,7 @@ pub enum Answer {
     Closed(Vec<Binding>),
     Current(Visitor),
     Confirmed(Binding),
+    PairingMethod(PairingMethod),
     Done,
 }
 
@@ -103,6 +105,12 @@ pub struct PairingClaims {
 pub enum PairingClaim {
     Link([u8; 32]),
     Code([u8; 32]),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum PairingMethod {
+    Link,
+    Code,
 }
 
 const CODE_ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
@@ -166,6 +174,7 @@ pub enum Reply {
     Done,
     Challenge { options: Value, cookie: String },
     Compare(String),
+    LinkAccepted,
     Session(String),
     Data(Value),
 }

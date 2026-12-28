@@ -30,14 +30,8 @@ impl Broker {
         let (_, proof) = self.current(account, id)?;
         let mut live = self.live()?;
         let invite = live.invitation.as_ref().context(UNAVAILABLE)?;
-        ensure!(
-            invite.session == account.session
-                && invite.compared
-                && invite.selected == Some(id)
-                && ipc::stamp()? < invite.ends
-                && account.rpc.live(),
-            UNAVAILABLE
-        );
+        invite.approval_method(account.session, id)?;
+        ensure!(account.rpc.live(), UNAVAILABLE);
         live.ticket(account.session, id)?;
         if activate {
             account.channel.activate(&proof, binding)?;
@@ -108,6 +102,14 @@ impl Broker {
                 Ok(Answer::Done)
             }
             Check::Current(id) => Ok(Answer::Current(self.current(account, id)?.0)),
+            Check::PairingMethod(id) => {
+                self.current(account, id)?;
+                let live = self.live()?;
+                let invite = live.invitation.as_ref().context(UNAVAILABLE)?;
+                Ok(Answer::PairingMethod(
+                    invite.approval_method(account.session, id)?,
+                ))
+            }
             Check::Stage {
                 visitor,
                 binding,

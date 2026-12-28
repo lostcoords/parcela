@@ -1,8 +1,7 @@
 # Approving a browser profile
 
-One trusted terminal approves one browser profile for an enrolled login.
-[PARC-113](https://vostro.lostcoords.com/i/lostcoords/PARC-113) replaces
-passkey prompts with this comparison. Approving a shared or unlocked
+One trusted terminal issues an invitation for one browser profile and
+enrolled login. Approving a shared or unlocked
 profile gives anyone using it control of the registered workspaces.
 Your usual personal profile works. A person with only the bookmark or a
 different browser on the same computer gets no dashboard session.
@@ -16,21 +15,23 @@ different browser on the same computer gets no dashboard session.
    private one-use link and an independent eight-letter pairing code.
    Each invitation allows five short-code attempts. Those attempts leave
    the high-entropy link available. Both methods claim the same invitation.
-2. Open the link in the intended profile or enter the pairing code at
-   the exact dashboard address. Case and the separator are optional. The page removes the fragment immediately
+2. Open the link in the intended profile and select **Approve this browser**.
+   Keep the link private. A permitted peer with the link can claim the
+   invitation while the terminal is open. To use the short code instead,
+   enter it at the exact dashboard address. Case and the separator are optional. The page removes the fragment immediately
    and sends the claim only in its same-origin registration POST. The
    edge checks its digest before binding the invitation to a peer. A bad
    code leaves the link available. A successful claim consumes both methods.
    An approved browser can open the dashboard with its existing session
    or a fresh proof before claiming the invitation. For a fresh profile on
-   a peer already approved by the inviting account, the terminal names the
-   device and shows that confirmation replaces the previous profile. The
+   a peer already approved by the inviting account, the confirmation warns
+   that approval replaces the previous profile. The
    old credential stays active through review. The account and edge pin
    its exact binding and suspend it during confirmed replacement.
    The browser creates a P-256 key pair and saves the non-extractable
    private key in IndexedDB at the dashboard origin. Its public key and
    signature go to the verifier.
-3. Compare the hostname, account, network identity and comparison code before typing
+3. For the short-code path, compare the hostname, account, network identity and comparison code before typing
    that code in the terminal. Enter without a code cancels. The code has no
    authority outside this specific terminal and pending comparison.
 4. The [account verifier](../auth/browser) stores the public key and the
@@ -66,7 +67,7 @@ that authority, revoke the device in **Browser access** or use
 `parcela ui --devices` and `parcela ui --revoke NODE`. An offline
 suspension closes access immediately and needs confirmation after
 reconnection. Clear site data only after revocation when possible.
-A new profile can replace an existing approval through the owner terminal.
+A fresh invitation can replace an existing profile on the same peer.
 If replacement is interrupted after suspension, revoke the pending record
 and pair again. Another account cannot claim the same peer.
 

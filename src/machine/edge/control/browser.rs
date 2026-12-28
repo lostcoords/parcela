@@ -16,28 +16,42 @@ enum Expected {
 const MAX_CODE_ATTEMPTS: u8 = 5;
 
 impl Invitation {
-    fn check_claim(&mut self, claim: &PairingClaim) -> Result<()> {
+    fn check_claim(&mut self, claim: &PairingClaim) -> Result<PairingMethod> {
         ensure!(
             self.selected.is_none() && ipc::stamp()? < self.ends,
             UNAVAILABLE
         );
         let claims = self.claims.as_ref().context(UNAVAILABLE)?;
-        let valid = match claim {
-            PairingClaim::Link(link) => claims.link == *link,
+        let (method, valid) = match claim {
+            PairingClaim::Link(link) => (PairingMethod::Link, claims.link == *link),
             PairingClaim::Code(code) => {
                 ensure!(self.code_attempts < MAX_CODE_ATTEMPTS, UNAVAILABLE);
                 self.code_attempts += 1;
-                claims.code == *code
+                (PairingMethod::Code, claims.code == *code)
             }
         };
         ensure!(valid, UNAVAILABLE);
-        Ok(())
+        Ok(method)
     }
 
     // Called under the same lock as check_claim, only for an eligible peer.
-    fn select(&mut self, visitor: Uuid) {
+    fn select(&mut self, visitor: Uuid, method: PairingMethod) {
         self.claims = None;
-        self.selected = Some(visitor);
+        self.selected = Some((visitor, method));
+    }
+
+    pub(super) fn visitor(&self) -> Option<Uuid> {
+        self.selected.map(|(id, _)| id)
+    }
+
+    pub(super) fn approval_method(&self, session: Session, visitor: Uuid) -> Result<PairingMethod> {
+        ensure!(
+            session == self.session && self.compared && ipc::stamp()? < self.ends,
+            UNAVAILABLE
+        );
+        let (selected, method) = self.selected.context(UNAVAILABLE)?;
+        ensure!(selected == visitor, UNAVAILABLE);
+        Ok(method)
     }
 }
 
@@ -184,7 +198,7 @@ impl Broker {
         let (account, id) = match (owner, request) {
             (owner, Request::Register { claim }) => {
                 let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
-                invite.check_claim(claim)?;
+                let method = invite.check_claim(claim)?;
                 let account = live.invited_account()?;
                 if let Some(owner) = owner {
                     ensure!(
@@ -222,7 +236,7 @@ impl Broker {
                 };
                 let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
                 invite.previous = previous.clone();
-                invite.select(id);
+                invite.select(id, method);
                 (account, id)
             }
             (owner, Request::Prove { .. }) => {
@@ -233,7 +247,7 @@ impl Broker {
                     owner == invite.previous.as_ref().map(|old| old.scope().enrollment()),
                     UNAVAILABLE
                 );
-                (account, invite.selected.context(UNAVAILABLE)?)
+                (account, invite.visitor().context(UNAVAILABLE)?)
             }
             (Some(owner), Request::Login | Request::Assert { .. } | Request::Manage { .. }) => {
                 let account = live
@@ -275,25 +289,31 @@ impl Broker {
         })
     }
 
-    fn receive(&self, target: &Target, reply: &Reply) -> Result<()> {
+    fn receive(&self, target: &Target, reply: Reply) -> Result<Reply> {
         self.current(&target.account, target.visitor.id)?;
         let mut live = self.live()?;
         let ticket = live
             .tickets
             .get_mut(&target.visitor.id)
             .context(UNAVAILABLE)?;
-        ticket.received(target.expected, reply)?;
+        ticket.received(target.expected, &reply)?;
         if matches!(reply, Reply::Compare(_)) {
             let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
             ensure!(
                 invite.session == target.account.session
-                    && invite.selected == Some(target.visitor.id)
+                    && invite.visitor() == Some(target.visitor.id)
                     && ipc::stamp()? < invite.ends,
                 UNAVAILABLE
             );
             invite.compared = true;
+            if invite
+                .selected
+                .is_some_and(|(_, method)| method == PairingMethod::Link)
+            {
+                return Ok(Reply::LinkAccepted);
+            }
         }
-        Ok(())
+        Ok(reply)
     }
 
     async fn browser(
@@ -337,8 +357,7 @@ impl Broker {
             SHORT,
             spawn_blocking(move || {
                 let _permit = permit;
-                self.receive(&target, &result)?;
-                Ok::<_, anyhow::Error>(result)
+                self.receive(&target, result)
             }),
         )
         .await??
@@ -413,19 +432,34 @@ mod tests {
         invite.ends = ipc::stamp()?.saturating_add(10_000);
         assert!(invite.check_claim(&PairingClaim::Link([0; 32])).is_err());
         assert_eq!(invite.selected, None);
-        invite.check_claim(&PairingClaim::Link(link))?;
+        let method = invite.check_claim(&PairingClaim::Link(link))?;
+        assert_eq!(method, PairingMethod::Link);
         let intended = Uuid::new_v4();
-        invite.select(intended);
+        invite.select(intended, method);
         assert!(invite.check_claim(&PairingClaim::Link(link)).is_err());
         assert!(invite.check_claim(&PairingClaim::Code(code)).is_err());
-        assert_eq!(invite.selected, Some(intended));
+        assert_eq!(invite.selected, Some((intended, PairingMethod::Link)));
+        assert!(invite.approval_method(invite.session, intended).is_err());
+        invite.compared = true;
+        assert!(
+            invite
+                .approval_method(invite.session, Uuid::new_v4())
+                .is_err()
+        );
+        assert_eq!(
+            invite.approval_method(invite.session, intended)?,
+            PairingMethod::Link
+        );
         Ok(())
     }
 
     #[test]
     fn short_code_attempts_are_bounded_without_locking_the_link() -> Result<()> {
         let (mut invite, link, code) = invitation(ipc::stamp()?.saturating_add(10_000));
-        invite.check_claim(&PairingClaim::Code(code))?;
+        assert_eq!(
+            invite.check_claim(&PairingClaim::Code(code))?,
+            PairingMethod::Code
+        );
         for _ in 1..MAX_CODE_ATTEMPTS {
             assert!(invite.check_claim(&PairingClaim::Code([0; 32])).is_err());
         }

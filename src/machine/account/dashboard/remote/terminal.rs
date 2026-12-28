@@ -6,7 +6,9 @@ use super::*;
 use crate::machine::account::{Command, Request, connect, link};
 use crate::machine::{
     cli::{View, safe},
-    control::{PairingClaims, new_pairing_code, pairing_code_claim, pairing_link_claim},
+    control::{
+        PairingClaims, PairingMethod, new_pairing_code, pairing_code_claim, pairing_link_claim,
+    },
 };
 use parcela_browser::Window;
 use serde::{Deserialize, Serialize};
@@ -72,18 +74,48 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     let invitation = invitation.simple();
     let link = view.accent(&format!("https://{host}/sign-in#pair={invitation}"));
     eprintln!(
-        "\n{}\n{}\n\nOpen this one-use link in the browser you want to approve\n{link}\n\nOr open {url} and enter this pairing code\n{pairing_code}\n\nKeep the link and pairing code private. Check the device and comparison code before approving.\nKeep this terminal open. This invitation expires in five minutes.",
+        "\n{}\n{}\n\nOpen this one-use link and choose Approve this browser\n{link}\n\nOr open {url} and enter this pairing code\n{pairing_code}\n\nKeep the link and code private. Anyone who can reach the dashboard and has the link can claim this invitation.\nKeep this terminal open. This invitation expires in five minutes.",
         view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
-    let Prompt::Compare { node, user, code, replacing } =
-        timeout(Duration::from_secs(301), ipc::read(&mut stream))
-            .await
-            .context("No comparison arrived. Check the browser’s pairing message and start a fresh invitation.")?
-            .context("Pairing ended before the comparison. Check the browser and run parcela ui --devices if this device was already approved.")?
-    else {
-        bail!("pairing expired or cancelled")
-    };
+    match timeout(Duration::from_secs(301), ipc::read(&mut stream))
+        .await
+        .context("Pairing timed out. Check the browser and start a fresh invitation.")?
+        .context("Pairing ended. Check the browser or run parcela ui --devices.")?
+    {
+        Prompt::Paired => {}
+        Prompt::Compare {
+            node,
+            user,
+            code,
+            replacing,
+        } => {
+            compare(
+                &mut stream,
+                &view,
+                &account,
+                &host,
+                (node, user, code, replacing),
+            )
+            .await?;
+        }
+        _ => bail!("pairing expired or cancelled"),
+    }
+    eprintln!(
+        "{}\nBookmark this address. You can close the terminal.\n{url}",
+        view.good("Browser paired.")
+    );
+    Ok(())
+}
+
+async fn compare(
+    stream: &mut UnixStream,
+    view: &View,
+    account: &str,
+    host: &str,
+    comparison: (String, u64, String, bool),
+) -> Result<()> {
+    let (node, user, code, replacing) = comparison;
     let identity = format!(
         "Approve {} (user {user}) for {account} on {host}?",
         safe(&node)
@@ -118,32 +150,33 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         line[..n].ends_with(b"\n") && line[..n].trim_ascii() == code.as_bytes(),
         "pairing cancelled"
     );
-    ipc::send(&mut stream, &code).await?;
+    ipc::send(stream, &code).await?;
     ensure!(
         matches!(
-            timeout(Duration::from_secs(20), ipc::read(&mut stream)).await??,
+            timeout(Duration::from_secs(20), ipc::read(stream)).await??,
             Prompt::Paired
         ),
         "approval unavailable, review parcela ui --devices before retrying"
-    );
-    eprintln!(
-        "{}\nBookmark this address. You can close the terminal.\n{url}",
-        view.good("Browser paired.")
     );
     Ok(())
 }
 
 impl Access {
-    fn confirm(&self, window: Window, code: String, cli: UnixStream) -> Result<UnixStream> {
+    fn confirm(
+        &self,
+        window: Window,
+        typed: Option<String>,
+        cli: UnixStream,
+    ) -> Result<UnixStream> {
         let mut state = self.credentials()?;
         let visitor = state.comparison.take().ok_or(Denied)?;
-        let previous = state
-            .account
-            .agent()
-            .review(&window)?
-            .ok_or(Denied)?
-            .previous
-            .cloned();
+        let review = state.account.agent().review(&window)?.ok_or(Denied)?;
+        let code = match (self.ask(Check::PairingMethod(visitor.id))?, typed) {
+            (Answer::PairingMethod(PairingMethod::Link), None) => review.code.to_owned(),
+            (Answer::PairingMethod(PairingMethod::Code), Some(code)) => code,
+            _ => return Err(Denied.into()),
+        };
+        let previous = review.previous.cloned();
         let current = || {
             if !link::reusable(&cli) {
                 return None;
@@ -216,10 +249,10 @@ impl Access {
             },
         )
         .await?;
-        let prompt = loop {
+        let (visitor, prompt) = loop {
             ensure!(self.edge.live(), "edge_lost");
             let prompt = if let Ok(mut state) = self.credentials.try_lock() {
-                state
+                let review = state
                     .account
                     .agent()
                     .review(&window)?
@@ -228,21 +261,43 @@ impl Access {
                         user: review.peer.user(),
                         code: review.code.into(),
                         replacing: review.previous.is_some(),
-                    })
+                    });
+                state
+                    .comparison
+                    .as_ref()
+                    .zip(review)
+                    .map(|(visitor, prompt)| (visitor.id, prompt))
             } else {
                 None
             };
-            if let Some(prompt) = prompt {
-                break prompt;
+            if let Some((visitor, prompt)) = prompt {
+                break (visitor, prompt);
             }
             tokio::select! {
                 _=stream.read_u8()=>bail!("terminal_disconnected"),
                 _=sleep(Duration::from_millis(200))=>{}
             }
         };
-        ipc::send(&mut stream, &prompt).await?;
-        let code: String = ipc::read(&mut stream).await?;
-        let mut stream = spawn_blocking(move || self.confirm(window, code, stream)).await??;
+        // The browser proof must reach the edge before any approval can commit.
+        let method = loop {
+            tokio::select! {
+                _=stream.read_u8()=>bail!("terminal_disconnected"),
+                answer=self.edge.call(Check::PairingMethod(visitor), CHECK)=>{
+                    if let Answer::PairingMethod(method) = answer? {
+                        break method;
+                    }
+                }
+            }
+            sleep(Duration::from_millis(100)).await;
+        };
+        let typed = match method {
+            PairingMethod::Link => None,
+            PairingMethod::Code => {
+                ipc::send(&mut stream, &prompt).await?;
+                Some(ipc::read(&mut stream).await?)
+            }
+        };
+        let mut stream = spawn_blocking(move || self.confirm(window, typed, stream)).await??;
         ipc::send(&mut stream, &Prompt::Paired).await
     }
 }

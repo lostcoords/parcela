@@ -2113,6 +2113,7 @@ try {
   let invitationOpen = true;
   let ownerApproved = Promise.withResolvers();
   let staleProfile = false;
+  let linkClaimed = false;
   await context.route(origin + '/api/device/*', async route => {
     const headers = route.request().headers();
     assert.equal(headers.origin, origin);
@@ -2127,8 +2128,15 @@ try {
         return route.fulfill({ status: 401, json: { error: 'sign in again' } });
       }
       invitationOpen = false;
+      linkClaimed = Boolean(link);
     }
-    if (step === 'prove') return route.fulfill({ json: { code: '123456' } });
+    if (step === 'prove') {
+      if (linkClaimed) {
+        ownerApproved.resolve();
+        return route.fulfill({ json: { accepted: true } });
+      }
+      return route.fulfill({ json: { code: '123456' } });
+    }
     if (step === 'assert') {
       if (staleProfile) {
         staleProfile = false;
@@ -2194,20 +2202,24 @@ try {
   assert.deepEqual(proofs.splice(0), ['login', 'assert']);
   await replay.close();
 
-  // A stale key needs an explicitly approved replacement. The current
-  // session remains closed until the terminal finishes the comparison.
+  // A stale key needs an explicitly approved replacement. Opening the
+  // invitation does not claim it until the browser button is clicked.
   authenticated = false;
   staleProfile = true;
   invite = 'c'.repeat(32);
   invitationOpen = true;
   ownerApproved = Promise.withResolvers();
   await page.goto(origin + '/sign-in#pair=' + invite);
-  await page.locator('output').filter({ hasText: '123456' }).waitFor();
+  const approveLink = page.getByRole('button', { name: 'Approve this browser' });
+  await approveLink.waitFor();
   assert.equal(page.url(), origin + '/');
   assert(!authenticated);
-  ownerApproved.resolve();
+  assert(invitationOpen);
+  assert.deepEqual(proofs.splice(0), ['login', 'assert']);
+  await approveLink.click();
   await signedIn(page);
-  assert.deepEqual(proofs.splice(0), ['login', 'assert', 'register', 'prove', 'login', 'assert']);
+  assert(!invitationOpen);
+  assert.deepEqual(proofs.splice(0), ['register', 'prove', 'login', 'assert']);
 
   // More restored tabs than the six attempts allowed for one peer.
   const siblings = await Promise.all(Array.from({ length: 7 }, () => context.newPage()));

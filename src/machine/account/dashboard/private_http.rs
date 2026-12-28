@@ -107,6 +107,7 @@ fn answer(result: Outcome) -> Reply {
             cookie(ok(options), COOKIE, secret, 120)
         }
         Outcome::Compare(code) => cookie(ok(json!({"code":code})), COOKIE, "", 0),
+        Outcome::LinkAccepted => cookie(ok(json!({"accepted":true})), COOKIE, "", 0),
         Outcome::Session(secret) if token(&secret) => cookie(
             cookie(ok(json!({"ok":true})), SESSION, &secret, 8 * 3600),
             COOKIE,

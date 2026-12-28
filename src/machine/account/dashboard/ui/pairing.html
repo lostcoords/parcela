@@ -17,6 +17,7 @@
     <p id="connection" role="status">Checking this browser…</p>
     <output aria-label="Comparison code" hidden></output>
     <!-- login -->
+    <!-- approve-link -->
     <section id="pairing" aria-label="Pairing instructions" hidden>
       <form id="pair-form">
         <label id="pair-code-label" for="pair-code">Pairing code</label>
@@ -29,13 +30,13 @@
         <!-- ssh-target -->
         <code id="pair-command" hidden></code>
         <p>Enter the name you already use for SSH, such as <code>tower</code>. On the host, run <code>parcela ui --pair</code>.</p>
-        <p>Keep the terminal open. Check that its dashboard address matches this page. Open its one-use link in this browser or paste its pairing code above.</p>
+        <p>Keep the terminal open. Check that its dashboard address matches this page. Use the one-use link to approve in this browser, or enter the pairing code and finish in the terminal.</p>
       </details>
       <details id="pair-recovery">
         <summary>Already paired this device?</summary>
         <p>Try the original browser profile first. If its site data was cleared or you are switching profiles, list your approvals in the owner’s terminal.</p>
         <code id="devices-command">parcela ui --devices</code>
-        <p>To switch profiles, open a fresh pairing link here and confirm the replacement in the owner’s terminal.</p>
+        <p>To switch profiles, open a fresh pairing link here and approve the replacement.</p>
       </details>
     </section>
     <noscript>Enable JavaScript to open the dashboard.</noscript>

@@ -11,11 +11,14 @@
   const autoOpen = 'parcela:auto-open';
   const pauseCookie = '__Host-parcela-paused';
   const opening = 'parcela:opening';
+  const needsConsent = Symbol('needs consent');
+  const approveLink = byId('approve-link');
   const sshTarget = byId('ssh-target');
   const pairCommand = byId('pair-command');
   const devicesCommand = byId('devices-command');
   const pairCode = byId('pair-code');
   let keys;
+  let pendingLink;
   byId('host').textContent = location.host;
 
   sshTarget.addEventListener('input', () => {
@@ -28,10 +31,11 @@
     devicesCommand.textContent = valid ? 'ssh ' + target + ' parcela ui --devices' : 'parcela ui --devices';
   });
 
-  function show(message, { pair = false, login = false, code = '' } = {}) {
+  function show(message, { pair = false, login = false, code = '', approve = false } = {}) {
     byId('connection').textContent = message;
     byId('pairing').hidden = !pair;
     byId('login').hidden = !login;
+    approveLink.hidden = !approve;
     byId('pair').classList.toggle('primary', !login);
     output.textContent = code;
     output.hidden = !code;
@@ -98,7 +102,7 @@
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (!data || (step === 'assert' && data.ok !== true) ||
-        (step === 'prove' && (typeof data.code !== 'string' || !data.code))) throw new Error();
+        (step === 'prove' && data.accepted !== true && (typeof data.code !== 'string' || !data.code))) throw new Error();
     return data;
   }
 
@@ -130,7 +134,14 @@
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(text)));
     if (step === 'login') return request('assert', { signature });
     const publicKey = encode(await crypto.subtle.exportKey('raw', keys.publicKey));
-    return request('prove', { publicKey, signature });
+    try {
+      return await request('prove', { publicKey, signature });
+    } catch (error) {
+      // Replacing the old approval can close the connection that sent the proof.
+      // Check for a new session without submitting the proof again.
+      if (claim.link && error instanceof TypeError) return { accepted: true };
+      throw error;
+    }
   }
 
   function showIfPaused() {
@@ -140,7 +151,7 @@
     return true;
   }
 
-  async function verify(step, { until = 0, claim } = {}) {
+  async function verify(step, { until = 0, claim, consent = false } = {}) {
     if (tab.signal.aborted) return;
     if (until && Date.now() >= until) {
       show('Approval timed out. If you already approved this browser, open the dashboard. Otherwise start a new pairing.',
@@ -154,19 +165,29 @@
       const result = await navigator.locks.request('parcela:device', { signal: tab.signal }, async () => {
         if (showIfPaused()) return;
         if ((step === 'login' || keys) && await hasSession()) return true;
-        if (step === 'register' && keys) {
+        if (step === 'register' && keys && !(claim.link && consent)) {
           try {
             return await prove('login');
           } catch (error) {
             if (error !== denied) throw error;
           }
         }
+        if (claim?.link && !consent) return needsConsent;
         return prove(step, claim);
       });
       if (!result || tab.signal.aborted) return;
+      if (result === needsConsent) {
+        pendingLink = claim.link;
+        show('Approve this browser to manage projects. If this device already has an approved profile, approving here will replace it.', { approve: true });
+        return;
+      }
       if (step === 'register' && result.code) {
         show('Check the device, account and code in your terminal. If they match, type this code there. The dashboard opens automatically.',
           { code: result.code });
+        return verify('login', { until: Date.now() + 300000 });
+      }
+      if (step === 'register' && result.accepted === true) {
+        show('Finishing browser approval…');
         return verify('login', { until: Date.now() + 300000 });
       }
       // Stop after one redirect if the new cookie cannot open a session.
@@ -191,7 +212,7 @@
     }
   }
 
-  function openWithConsent(step, claim) {
+  function openWithConsent(step, claim, consent = true) {
     try {
       if (localStorage.getItem(autoOpen) !== '1') localStorage.setItem(autoOpen, '1');
       if (document.cookie.split('; ').includes(pauseCookie + '=1')) {
@@ -200,7 +221,7 @@
     } catch {
       return storageUnavailable();
     }
-    verify(step, { claim });
+    verify(step, { claim, consent });
   }
 
   async function start() {
@@ -211,7 +232,7 @@
       if (invitation) {
         const link = invitation;
         invitation = undefined;
-        openWithConsent('register', { link });
+        openWithConsent('register', { link }, false);
         return;
       }
       if (!keys) {
@@ -230,6 +251,11 @@
   }
 
   byId('login').addEventListener('click', () => openWithConsent('login'));
+  approveLink.addEventListener('click', () => {
+    const link = pendingLink;
+    pendingLink = undefined;
+    if (link) openWithConsent('register', { link });
+  });
   pairCode.addEventListener('input', () => pairCode.setCustomValidity(''));
   byId('pair-form').addEventListener('submit', event => {
     event.preventDefault();

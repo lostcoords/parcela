@@ -12,8 +12,8 @@ use super::{
 use crate::ingress::issuer::Slot;
 use crate::machine::{
     control::{
-        Agent, Answer, Check, Delivery, PairingClaim, PairingClaims, Reply, Request, Visitor,
-        Welcome,
+        Agent, Answer, Check, Delivery, PairingClaim, PairingClaims, PairingMethod, Reply, Request,
+        Visitor, Welcome,
     },
     ipc,
     policy::digest,
@@ -104,7 +104,7 @@ struct Invitation {
     session: Session,
     id: Uuid,
     ends: u64,
-    selected: Option<Uuid>,
+    selected: Option<(Uuid, PairingMethod)>,
     claims: Option<PairingClaims>,
     code_attempts: u8,
     compared: bool,
@@ -187,7 +187,7 @@ impl Live {
 
     fn cancel(&mut self) -> Option<PeerId> {
         let invitation = self.invitation.take()?;
-        let selected = invitation.selected?;
+        let (selected, _) = invitation.selected?;
         if invitation.previous.is_some() {
             self.tickets.get_mut(&selected)?.pairing_challenge = None;
             return None;
@@ -395,7 +395,7 @@ impl Broker {
                 if live
                     .invitation
                     .as_ref()
-                    .is_some_and(|i| i.selected == Some(id))
+                    .is_some_and(|i| i.visitor() == Some(id))
                 {
                     live.invitation = None;
                 }
