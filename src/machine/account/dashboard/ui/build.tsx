@@ -53,7 +53,7 @@ await render("shell.html", "../index.html", {
 await render("pairing.html", "../device.html", {
   login: <LcButton id="login" hidden>Open dashboard</LcButton>,
   "ssh-target": <LcInput id="ssh-target" aria-labelledby="ssh-target-label" type="text" autocomplete="off" spellcheck="false" />,
-  "pair-code": <LcInput id="pair-code" aria-labelledby="pair-code-label" type="password" autocomplete="off" required pattern="[A-Fa-f0-9]{32}" />,
+  "pair-code": <LcInput id="pair-code" aria-labelledby="pair-code-label" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" required />,
   pair: <LcButton id="pair" type="submit" class="primary">Pair this browser</LcButton>
 });
 

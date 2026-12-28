@@ -136,7 +136,8 @@ try {
 
   input = createInterface({ input: process.stdin });
   for await (const message of input) {
-    const [op, invitation] = message.split(' ');
+    const [op, payload] = message.split(' ', 2);
+    const invitation = payload === undefined ? undefined : JSON.parse(payload);
     const run = op === 'restore-tabs' ? restoreTabs : op === 'revoke-other' ? revokeOther :
       op.startsWith('git-') ? worktree : op.startsWith('app-') && application ? application : step;
     console.log(JSON.stringify(await run(op, invitation)));

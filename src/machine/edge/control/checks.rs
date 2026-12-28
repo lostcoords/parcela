@@ -62,7 +62,7 @@ impl Broker {
                 account.reconciled.store(true, Ordering::Release);
                 Ok(Answer::Closed(closed))
             }
-            Check::Invite { id, claim } => {
+            Check::Invite { id, claims } => {
                 // The CLI may have been waiting at its menu since before
                 // expiry. An existing control channel can outlive its leaf.
                 ensure!(self.slot.current().is_some(), "certificate_unavailable");
@@ -73,7 +73,8 @@ impl Broker {
                     id,
                     ends: ipc::stamp()?.saturating_add(300_000),
                     selected: None,
-                    claim: Some(claim),
+                    claims: Some(claims),
+                    code_attempts: 0,
                     compared: false,
                 });
                 Ok(Answer::Done)

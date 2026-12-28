@@ -108,25 +108,33 @@ export function deviceBrowser(page, host, account) {
         break;
       case 'wrong-invitation':
         if (page.url() === 'about:blank') await step('start');
-        assert.equal(await page.evaluate(async () => {
+        assert.equal(await page.evaluate(async code => {
           const reply = await fetch('/api/device/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'device' },
-            body: JSON.stringify({ code: 'a'.repeat(32) }),
+            body: JSON.stringify({ code }),
             referrerPolicy: 'no-referrer'
           });
           return reply.status;
-        }), 401);
+        }, invitation.code), 401);
+        assert(!await sessionCookie());
+        break;
+      case 'already-paired':
+        await visit('/sign-in#pair=' + invitation.link);
+        await page.getByText(/This device already has a dashboard approval/).waitFor();
+        assert.equal(await page.locator('#pair-recovery').getAttribute('open'), '');
         assert(!await sessionCookie());
         break;
       case 'pair': {
         if (page.url() === 'about:blank') await step('start');
         proofs.length = 0;
-        assert(/^[a-f0-9]{32}$/.test(invitation), 'expected an invitation code');
+        assert(/^[a-f0-9]{32}$/.test(invitation?.link), 'expected an invitation link');
+        assert(/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(invitation.code),
+          'expected an eight-letter pairing code');
         if (account === 'alice') {
-          await visit('/sign-in#pair=' + invitation);
+          await visit('/sign-in#pair=' + invitation.link);
         } else {
-          await page.getByLabel('Pairing code').fill(invitation);
+          await page.getByLabel('Pairing code').fill(invitation.code);
           await pair.click();
         }
         const output = page.locator('output');

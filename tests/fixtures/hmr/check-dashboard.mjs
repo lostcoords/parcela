@@ -2109,6 +2109,7 @@ try {
   assets.set('/device.js', { ...assets.get('/app.js'), body: await readFile(join(source, 'device.js'), 'utf8') });
   const proofs = [];
   const invite = 'a'.repeat(32);
+  const otp = 'BCDFGHJK';
   let invitationOpen = true;
   const ownerApproved = Promise.withResolvers();
   await context.route(origin + '/api/device/*', async route => {
@@ -2120,8 +2121,11 @@ try {
     proofs.push(step);
     if (step === 'register') {
       assert(!route.request().url().includes(invite));
-      const { code } = route.request().postDataJSON();
-      if (!invitationOpen || code !== invite) return route.fulfill({ status: 401, json: { error: 'sign in again' } });
+      const { link, code } = route.request().postDataJSON();
+      if (!invitationOpen || (link !== invite && code !== otp)) {
+        return route.fulfill({ status: 401, json: { error: 'sign in again' } });
+      }
+      if (code === otp) return route.fulfill({ status: 409, json: { error: 'already_paired' } });
       invitationOpen = false;
     }
     if (step === 'prove') return route.fulfill({ json: { code: '123456' } });
@@ -2157,13 +2161,20 @@ try {
   await page.getByText('ssh -t owner@tower.example parcela ui --pair', { exact: true }).waitFor();
   await page.locator('#pair').click();
   assert.deepEqual(proofs, []);
-  await page.getByLabel('Pairing code').fill('b'.repeat(32));
+  await page.getByLabel('Pairing code').fill('JKLM-NPQR');
   await page.locator('#pair').click();
   await page.getByText(/Pairing was refused/).waitFor();
   await page.getByText('Already paired this device?', { exact: true }).click();
   await page.getByText('ssh owner@tower.example parcela ui --devices', { exact: true }).waitFor();
   await noOverflow();
   assert.deepEqual(proofs.splice(0), ['register']);
+  await page.getByText('Already paired this device?', { exact: true }).click();
+  await page.getByLabel('Pairing code').fill('bcdf-ghjk');
+  await page.locator('#pair').click();
+  await page.getByText(/This device already has a dashboard approval/).waitFor();
+  assert.equal(await page.locator('#pair-recovery').getAttribute('open'), '');
+  assert.deepEqual(proofs.splice(0), ['register']);
+  await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
   await page.goto(origin + '/sign-in#pair=' + invite);
   await page.locator('output').filter({ hasText: '123456' }).waitFor();

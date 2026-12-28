@@ -13,12 +13,17 @@ different browser on the same computer gets no dashboard session.
    [user service](../src/machine/account/dashboard/remote/terminal.rs)
    reserves one invitation on the protected owner socket. It expires after
    five minutes or when the terminal disconnects. The terminal prints a
-   private one-use link and the same claim as a pasteable pairing code.
+   private one-use link and an independent eight-letter pairing code.
+   Each invitation allows five short-code attempts. Those attempts leave
+   the high-entropy link available. Both methods claim the same invitation.
 2. Open the link in the intended profile or enter the pairing code at
-   the exact dashboard address. The page removes the fragment immediately
+   the exact dashboard address. Case and the separator are optional. The page removes the fragment immediately
    and sends the claim only in its same-origin registration POST. The
    edge checks its digest before binding the invitation to a peer. A bad
-   code leaves the invitation available. A successful claim consumes it.
+   code leaves the link available. A successful claim consumes both methods.
+   A valid claim from a peer already approved by the inviting account opens
+   recovery instructions without consuming the invitation or changing its
+   existing approval.
    The browser creates a P-256 key pair and saves the non-extractable
    private key in IndexedDB at the dashboard origin. Its public key and
    signature go to the verifier.

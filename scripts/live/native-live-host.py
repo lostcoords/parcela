@@ -288,7 +288,7 @@ def exercise(opts, step, me):
                     step('connect', host=receipt['device']['fqdn'])
                     for action, result in [('reject', 'declined'), ('pair', 'approved')]:
                         send(action)
-                        invitation = receive('invitation')['code']
+                        invitation = receive('invitation')['invitation']
                         send('compare', code=step('pair', invitation=invitation))
                         receive(result)
                         step('reject' if action == 'reject' else 'approved')

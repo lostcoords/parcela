@@ -170,8 +170,11 @@ class Browser:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/home/observer", text=True)
 
     def step(self, op, invitation=None):
-        message = op if invitation is None else f"{op} {invitation}"
-        print(message, file=self.proc.stdin, flush=True)
+        if invitation is not None:
+            encoded = json.dumps(invitation, separators=(",", ":"))
+        else:
+            encoded = ""
+        print(f"{op} {encoded}".rstrip(), file=self.proc.stdin, flush=True)
         assert select.select([self.proc.stdout], [], [], 24)[0], ("browser hung", self.login, op)
         data = self.proc.stdout.readline()
         assert data, ("browser exited", self.login, op)
@@ -219,8 +222,9 @@ class Terminal:
     def invitation(self, host):
         prompt = self.read("invitation expires")
         match = re.search(rf"https://{re.escape(host)}/sign-in#pair=([0-9a-f]{{32}})", prompt)
-        assert match is not None, "missing one-use pairing link"
-        return match.group(1)
+        code = re.search(r"\r?\n([BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4})\r?\n", prompt)
+        assert match is not None and code is not None, "missing pairing link or code"
+        return {"link": match.group(1), "code": code.group(1)}
 
     def menu(self, host):
         menu = self.read("Enter to finish")
@@ -254,7 +258,9 @@ def approve(browser, host, *, cancel=False, competing=False):
             with Terminal("bob") as second:
                 assert second.proc.wait(timeout=10) != 0
             with Browser("bob", host, 2) as second_browser:
-                second_browser.step("wrong-invitation")
+                code = invitation["code"]
+                other_code = ("C" if code.startswith("B") else "B") + code[1:]
+                second_browser.step("wrong-invitation", {"code": other_code})
         code = browser.step("pair", invitation)
         identity = terminal.read("Enter cancels")
         assert code in identity and f"vm-peer-{browser.peer} (user {200+browser.peer})" in identity
@@ -309,8 +315,9 @@ def approvals(host):
         approve(alice, host)
         assert devices("alice") == [{"node": "vm-peer-1", "user": 201, "active": True}]
         alice.step("logout")
-        with Browser("alice", host, 1) as clean:
+        with Browser("alice", host, 1) as clean, Terminal("alice") as terminal:
             clean.step("start")
+            clean.step("already-paired", terminal.invitation(host))
         alice.step("open")
         print("PASS sign-out survives a bookmark visit and a fresh Brave profile on the same peer needs approval")
         with Browser("bob", host, 2, saved=True) as bob:

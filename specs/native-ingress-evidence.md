@@ -21,6 +21,23 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Short dashboard pairing codes on 2026-12-28
+
+- **B1, B3.** Chromium and Brave covered the eight-letter code, the
+  one-use link, replay refusal and the recovery message for an existing
+  approval. The documentation suite passed 24 tests.
+- **B5, N2, N5.** The macOS and Linux standard suites passed, along with
+  the macOS forwarding suite. The Linux private suite passed 611
+  library tests and the status schema check. The Linux browser proof
+  suite and synthetic transport edge suite passed.
+- **N8, N11, N12, partial.** Tower installed development revision
+  `8998eecfd5d2` with the existing feature set. The edge, issuer and user
+  service matched the new binary. The CA and active Mac approval
+  matched the preflight. The Mac received the new pairing form and
+  script over trusted HTTPS. Wariwari returned HTTP 200 at both its
+  root and readiness path with zero active shares. Fresh owner approval,
+  phone pairing and the installed VM checks remain unverified.
+
 ## Tower development upgrade on 2026-12-28
 
 - **N8, N11, partial.** The owner authorized installing development

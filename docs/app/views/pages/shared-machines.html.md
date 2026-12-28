@@ -48,7 +48,7 @@ The administrator [enrolls the Linux server](https://github.com/lostcoords/parce
 **Use a profile you control.** Anyone who can use that unlocked profile can manage your projects. A different browser, profile or private window on the same Mac won’t inherit your approval.
 
 1. Run `ssh -t tower parcela ui --pair` in your owner terminal, using the SSH destination for your server.
-2. Keep the terminal open and open its one-use link in the browser you want to pair. On another device, you can open the dashboard address and paste the terminal's pairing code. Keep the link and code private. The invitation expires after five minutes.
+2. Keep the terminal open and open its one-use link in the browser you want to pair. On another device, you can open the dashboard address and enter the terminal's eight-letter code. The dash is optional. Keep the link and code private. The invitation expires after five minutes. If the short code stops accepting retries, use the one-use link or start a fresh invitation.
 3. Check the account, device and network identity in the terminal. Type the comparison code shown in your browser to approve that browser, or press Enter without a code to cancel.
 4. The dashboard opens automatically. Bookmark that address and close SSH. To find the address again, run `ssh HOST parcela ui`.
 

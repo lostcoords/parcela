@@ -29,7 +29,7 @@ impl Visitor {
 #[serde(deny_unknown_fields)]
 pub enum Check {
     Reconcile(Vec<Status>),
-    Invite { id: Uuid, claim: [u8; 32] },
+    Invite { id: Uuid, claims: PairingClaims },
     Cancel(Uuid),
     Current(Uuid),
     Stage { visitor: Uuid, binding: Binding },
@@ -52,7 +52,7 @@ pub enum Answer {
 #[serde(deny_unknown_fields)]
 pub enum Request {
     Register {
-        claim: [u8; 32],
+        claim: PairingClaim,
     },
     Prove {
         cookie: String,
@@ -70,10 +70,57 @@ pub enum Request {
     },
 }
 
-/// Only a digest crosses the dashboard control channel. The one-use code
-/// stays in the owner terminal and the browser's registration request.
-pub fn pairing_claim(code: Uuid) -> [u8; 32] {
-    Sha256::digest(code.as_bytes()).into()
+/// The short code and the link have independent digests. Attempts at the
+/// short code must not make the link unusable.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairingClaims {
+    pub link: [u8; 32],
+    pub code: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum PairingClaim {
+    Link([u8; 32]),
+    Code([u8; 32]),
+}
+
+const CODE_ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
+
+pub fn new_pairing_code() -> String {
+    // The first six bytes of a v4 UUID are random. Reject bytes outside a
+    // multiple of the alphabet length so the letters remain uniform.
+    let mut random = std::iter::repeat_with(|| Uuid::new_v4().into_bytes())
+        .flat_map(|bytes| bytes.into_iter().take(6))
+        .filter(|byte| *byte < 240);
+    let code: String = (0..8)
+        .map(|_| {
+            char::from(CODE_ALPHABET[usize::from(random.next().unwrap()) % CODE_ALPHABET.len()])
+        })
+        .collect();
+    format!("{}-{}", &code[..4], &code[4..])
+}
+
+pub fn pairing_code_claim(code: &str) -> Option<[u8; 32]> {
+    if code.len() > 16 {
+        return None;
+    }
+    let letters: [u8; 8] = code
+        .bytes()
+        .filter(|b| *b != b'-' && !b.is_ascii_whitespace())
+        .map(|b| b.to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()?;
+    letters
+        .iter()
+        .all(|b| CODE_ALPHABET.contains(b))
+        .then(|| Sha256::digest(letters).into())
+}
+
+pub fn pairing_link_claim(token: Uuid) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +142,7 @@ pub enum Delivery {
 #[serde(deny_unknown_fields)]
 pub enum Reply {
     Denied,
+    AlreadyPaired,
     SignedOut,
     Failure,
     Done,

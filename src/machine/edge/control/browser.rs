@@ -13,17 +13,42 @@ enum Expected {
     Data,
 }
 
+const MAX_CODE_ATTEMPTS: u8 = 5;
+
+#[derive(Debug)]
+struct AlreadyPaired;
+
+impl std::fmt::Display for AlreadyPaired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("device already has an approval for this account")
+    }
+}
+
+impl std::error::Error for AlreadyPaired {}
+
 impl Invitation {
-    fn select(&mut self, claim: &[u8; 32], visitor: Uuid) -> Result<()> {
+    fn check_claim(&mut self, claim: &PairingClaim) -> Result<()> {
         ensure!(
-            self.selected.is_none()
-                && self.claim.as_ref() == Some(claim)
-                && ipc::stamp()? < self.ends,
+            self.selected.is_none() && ipc::stamp()? < self.ends,
             UNAVAILABLE
         );
-        self.claim = None;
-        self.selected = Some(visitor);
+        let claims = self.claims.as_ref().context(UNAVAILABLE)?;
+        let valid = match claim {
+            PairingClaim::Link(link) => claims.link == *link,
+            PairingClaim::Code(code) => {
+                ensure!(self.code_attempts < MAX_CODE_ATTEMPTS, UNAVAILABLE);
+                self.code_attempts += 1;
+                claims.code == *code
+            }
+        };
+        ensure!(valid, UNAVAILABLE);
         Ok(())
+    }
+
+    // Called under the same lock as check_claim, only for an eligible peer.
+    fn select(&mut self, visitor: Uuid) {
+        self.claims = None;
+        self.selected = Some(visitor);
     }
 }
 
@@ -148,6 +173,21 @@ impl Broker {
         let owner = self
             .registry
             .lookup(&self.tailnet, &monitor(&verified.binding))?;
+        if let Request::Register { claim } = request {
+            let invite = live.invitation.as_mut().context(UNAVAILABLE)?;
+            invite.check_claim(claim)?;
+            let session = invite.session;
+            if let Some(owner) = owner {
+                ensure!(
+                    live.accounts
+                        .get(&owner)
+                        .and_then(Weak::upgrade)
+                        .is_some_and(|account| account.session == session && account.rpc.live()),
+                    UNAVAILABLE
+                );
+                return Err(AlreadyPaired.into());
+            }
+        }
         let (account, id) = match (owner, request) {
             (None, Request::Register { .. } | Request::Prove { .. }) => {
                 let invite = live.invitation.as_ref().context(UNAVAILABLE)?;
@@ -158,13 +198,10 @@ impl Broker {
                     .find(|a| a.session == invite.session)
                     .context(UNAVAILABLE)?;
                 let id = match (invite.selected, request) {
-                    (None, Request::Register { claim }) => {
+                    (None, Request::Register { .. }) => {
                         let ticket = Ticket::new(account.session, verified);
                         let id = ticket.visitor.id;
-                        live.invitation
-                            .as_mut()
-                            .context(UNAVAILABLE)?
-                            .select(claim, id)?;
+                        live.invitation.as_mut().context(UNAVAILABLE)?.select(id);
                         live.tickets.insert(id, ticket);
                         id
                     }
@@ -290,10 +327,11 @@ impl Broker {
                 if broker.slot.current().is_none() {
                     return Reply::Denied;
                 }
-                broker
-                    .browser(conn, authority, request)
-                    .await
-                    .unwrap_or(Reply::Denied)
+                match broker.browser(conn, authority, request).await {
+                    Ok(reply) => reply,
+                    Err(error) if error.is::<AlreadyPaired>() => Reply::AlreadyPaired,
+                    Err(_) => Reply::Denied,
+                }
             }
         });
         let expiry = async {
@@ -313,36 +351,55 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::control::pairing_claim;
+    use crate::machine::control::{new_pairing_code, pairing_code_claim, pairing_link_claim};
+
+    fn invitation(ends: u64) -> (Invitation, [u8; 32], [u8; 32]) {
+        let link = pairing_link_claim(Uuid::new_v4());
+        let code = pairing_code_claim(&new_pairing_code()).unwrap();
+        (
+            Invitation {
+                session: Session {
+                    epoch: Uuid::new_v4(),
+                    id: Uuid::new_v4(),
+                },
+                id: Uuid::new_v4(),
+                ends,
+                selected: None,
+                claims: Some(PairingClaims { link, code }),
+                code_attempts: 0,
+                compared: false,
+            },
+            link,
+            code,
+        )
+    }
 
     #[test]
     fn pairing_requires_the_live_one_use_claim_to_select_a_visitor() -> Result<()> {
-        let code = pairing_claim(Uuid::new_v4());
-        let mut invitation = Invitation {
-            session: Session {
-                epoch: Uuid::new_v4(),
-                id: Uuid::new_v4(),
-            },
-            id: Uuid::new_v4(),
-            ends: 0,
-            selected: None,
-            claim: Some(code),
-            compared: false,
-        };
+        let (mut invite, link, code) = invitation(0);
+        assert!(invite.check_claim(&PairingClaim::Link(link)).is_err());
+        invite.ends = ipc::stamp()?.saturating_add(10_000);
+        assert!(invite.check_claim(&PairingClaim::Link([0; 32])).is_err());
+        assert_eq!(invite.selected, None);
+        invite.check_claim(&PairingClaim::Link(link))?;
         let intended = Uuid::new_v4();
-        let other = Uuid::new_v4();
-        assert!(invitation.select(&code, intended).is_err());
-        invitation.ends = ipc::stamp()?.saturating_add(10_000);
-        assert!(
-            invitation
-                .select(&pairing_claim(Uuid::new_v4()), other)
-                .is_err()
-        );
-        assert_eq!(invitation.selected, None);
-        invitation.select(&code, intended)?;
-        assert!(invitation.claim.is_none());
-        assert!(invitation.select(&code, other).is_err());
-        assert_eq!(invitation.selected, Some(intended));
+        invite.select(intended);
+        assert!(invite.check_claim(&PairingClaim::Link(link)).is_err());
+        assert!(invite.check_claim(&PairingClaim::Code(code)).is_err());
+        assert_eq!(invite.selected, Some(intended));
+        Ok(())
+    }
+
+    #[test]
+    fn short_code_attempts_are_bounded_without_locking_the_link() -> Result<()> {
+        let (mut invite, link, code) = invitation(ipc::stamp()?.saturating_add(10_000));
+        invite.check_claim(&PairingClaim::Code(code))?;
+        for _ in 1..MAX_CODE_ATTEMPTS {
+            assert!(invite.check_claim(&PairingClaim::Code([0; 32])).is_err());
+        }
+        assert!(invite.check_claim(&PairingClaim::Code(code)).is_err());
+        assert_eq!(invite.selected, None);
+        invite.check_claim(&PairingClaim::Link(link))?;
         Ok(())
     }
 }

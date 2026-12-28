@@ -6,7 +6,7 @@ use super::*;
 use crate::machine::account::{Command, Request, connect, link};
 use crate::machine::{
     cli::{View, safe},
-    control::pairing_claim,
+    control::{PairingClaims, new_pairing_code, pairing_code_claim, pairing_link_claim},
 };
 use parcela_browser::Window;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ enum Prompt {
         account: String,
         tailnet: String,
         invitation: Uuid,
+        pairing_code: String,
     },
     Compare {
         node: String,
@@ -56,6 +57,7 @@ pub(in crate::machine) async fn pair() -> Result<()> {
         account,
         tailnet,
         invitation,
+        pairing_code,
     })) = timeout(Duration::from_secs(10), ipc::read(&mut stream)).await
     else {
         bail!(
@@ -69,7 +71,7 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     let invitation = invitation.simple();
     let link = view.accent(&format!("https://{host}/sign-in#pair={invitation}"));
     eprintln!(
-        "\n{}\n{}\n\nOpen this one-use link in the browser you want to approve\n{link}\n\nOr open {url} and enter this pairing code\n{invitation}\n\nKeep the link and pairing code private. Check the device and comparison code before approving.\nKeep this terminal open. This invitation expires in five minutes.",
+        "\n{}\n{}\n\nOpen this one-use link in the browser you want to approve\n{link}\n\nOr open {url} and enter this pairing code\n{pairing_code}\n\nKeep the link and pairing code private. Check the device and comparison code before approving.\nKeep this terminal open. This invitation expires in five minutes.",
         view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
@@ -178,17 +180,14 @@ impl Access {
         })
         .await??;
         let invitation = Uuid::new_v4();
+        let pairing_code = new_pairing_code();
+        let claims = PairingClaims {
+            link: pairing_link_claim(invitation),
+            code: pairing_code_claim(&pairing_code).context("invalid generated pairing code")?,
+        };
         ensure!(
             matches!(
-                self.edge
-                    .call(
-                        Check::Invite {
-                            id,
-                            claim: pairing_claim(invitation)
-                        },
-                        CHECK
-                    )
-                    .await?,
+                self.edge.call(Check::Invite { id, claims }, CHECK).await?,
                 Answer::Done
             ),
             "another_invitation"
@@ -200,6 +199,7 @@ impl Access {
                 account: self.owner()?.account.login.clone(),
                 tailnet: self.scope.tailnet().into(),
                 invitation,
+                pairing_code,
             },
         )
         .await?;

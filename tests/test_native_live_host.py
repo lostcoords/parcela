@@ -75,7 +75,11 @@ class DeviceProofTest(unittest.TestCase):
 
     def test_existing_browser_must_lose_its_session_before_bookmark_and_after_revocation(self):
         actions = []
-        invitations = iter(("a" * 32, "b" * 32))
+        invitations = [
+            {"link": "a" * 32, "code": "BCDF-GHJK"},
+            {"link": "b" * 32, "code": "JKLM-NPQR"},
+        ]
+        issued = iter(invitations)
         forwarded = []
         opts = SimpleNamespace(state=Path("unused"), key_file="unused")
         receipt = {"device": {"fqdn": "approved.example"}}
@@ -88,7 +92,7 @@ class DeviceProofTest(unittest.TestCase):
                 if action == "receipt":
                     return {"receipt": receipt}
                 if action == "invitation":
-                    return {"code": next(invitations)}
+                    return {"invitation": next(issued)}
                 if action in ("declined", "approved", "revoked", "signed_out"):
                     actions.append("guest " + action)
 
@@ -112,7 +116,7 @@ class DeviceProofTest(unittest.TestCase):
             "approved", "logout", "fresh", "open", "up", "down", "park",
             "reboot", "denied", "bookmark", "park", "guest revoked", "denied", "reject", "guest signed_out",
         ])
-        self.assertEqual(forwarded, ["a" * 32, "b" * 32])
+        self.assertEqual(forwarded, invitations)
         self.assertEqual(opts.retirement, "signed_out")
 
     def test_automatic_retirement_reports_outcome_without_masking_proof_failure(self):

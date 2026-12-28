@@ -4,7 +4,10 @@
 use super::{JSON, Reply, allowed, asset, failure, reply, unique};
 use crate::{
     ingress::Channel,
-    machine::control::{Post, Reply as Outcome, Request as Action, pairing_claim},
+    machine::control::{
+        PairingClaim, Post, Reply as Outcome, Request as Action, pairing_code_claim,
+        pairing_link_claim,
+    },
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::{
@@ -32,14 +35,18 @@ fn token(value: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pairing {
-    code: Uuid,
+    link: Option<Uuid>,
+    code: Option<String>,
 }
 
 fn register(body: &str) -> Option<Action> {
-    let Pairing { code } = serde_json::from_str(body).ok()?;
-    (!code.is_nil()).then(|| Action::Register {
-        claim: pairing_claim(code),
-    })
+    let Pairing { link, code } = serde_json::from_str(body).ok()?;
+    let claim = match (link, code) {
+        (Some(token), None) if !token.is_nil() => PairingClaim::Link(pairing_link_claim(token)),
+        (None, Some(code)) => PairingClaim::Code(pairing_code_claim(&code)?),
+        _ => return None,
+    };
+    Some(Action::Register { claim })
 }
 
 fn cookies(headers: &HeaderMap) -> Option<(Credential, Credential)> {
@@ -80,6 +87,7 @@ fn answer(result: Outcome) -> Reply {
     let ok = |data: Value| reply(StatusCode::OK, JSON, data.to_string());
     match result {
         Outcome::Denied => expired(),
+        Outcome::AlreadyPaired => failure(StatusCode::CONFLICT, "already_paired"),
         Outcome::Failure => failure(
             StatusCode::CONFLICT,
             "Check the latest state and review your action again.",
@@ -302,15 +310,22 @@ mod tests {
     }
 
     #[test]
-    fn registration_requires_a_code_and_passes_only_its_digest() {
-        let code = Uuid::new_v4();
-        let body = json!({ "code": code, "account": "someone-else" }).to_string();
+    fn registration_requires_one_claim_and_passes_only_its_digest() {
+        let token = Uuid::new_v4();
         assert!(register("{}").is_none());
-        assert!(register(&body).is_none());
-        assert!(register(&json!({ "code": Uuid::nil() }).to_string()).is_none());
+        assert!(
+            register(&json!({ "code": "BCDF-GHJK", "account": "other" }).to_string()).is_none()
+        );
+        assert!(register(&json!({ "link": Uuid::nil() }).to_string()).is_none());
+        assert!(register(&json!({ "code": "BCDF-GHJK", "link": token }).to_string()).is_none());
+        assert!(register(&json!({ "code": "0123-4567" }).to_string()).is_none());
         assert!(matches!(
-            register(&json!({ "code": code.simple().to_string() }).to_string()),
-            Some(Action::Register { claim }) if claim == pairing_claim(code)
+            register(&json!({ "link": token.simple().to_string() }).to_string()),
+            Some(Action::Register { claim: PairingClaim::Link(claim) }) if claim == pairing_link_claim(token)
+        ));
+        assert!(matches!(
+            register(&json!({ "code": "bcdf-ghjk" }).to_string()),
+            Some(Action::Register { claim: PairingClaim::Code(claim) }) if Some(claim) == pairing_code_claim("BCDFGHJK")
         ));
     }
 

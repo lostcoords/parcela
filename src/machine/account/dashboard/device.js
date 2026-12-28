@@ -8,6 +8,7 @@
   const output = document.querySelector('output');
   const tab = new AbortController();
   const denied = new Error();
+  const alreadyPaired = new Error();
   const autoOpen = 'parcela:auto-open';
   const pauseCookie = '__Host-parcela-paused';
   const opening = 'parcela:opening';
@@ -95,6 +96,9 @@
       body: JSON.stringify(value)
     });
     if (response.status === 401) throw denied;
+    if (step === 'register' && response.status === 409 && (await response.json()).error === 'already_paired') {
+      throw alreadyPaired;
+    }
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (!data || (step === 'assert' && data.ok !== true) ||
@@ -107,8 +111,8 @@
       .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   }
 
-  async function prove(step, code) {
-    const { challenge } = await request(step, step === 'register' ? { code } : {});
+  async function prove(step, claim) {
+    const { challenge } = await request(step, step === 'register' ? claim : {});
     if (typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) throw new Error();
     if (step === 'register') {
       const pair = await crypto.subtle.generateKey(
@@ -140,7 +144,7 @@
     return true;
   }
 
-  async function verify(step, { until = 0, code } = {}) {
+  async function verify(step, { until = 0, claim } = {}) {
     if (tab.signal.aborted) return;
     if (until && Date.now() >= until) {
       show('Approval timed out. If you already approved this browser, open the dashboard. Otherwise start a new pairing.',
@@ -154,7 +158,7 @@
       const result = await navigator.locks.request('parcela:device', { signal: tab.signal }, async () => {
         if (showIfPaused()) return;
         if (step === 'login' && await hasSession()) return true;
-        return prove(step, code);
+        return prove(step, claim);
       });
       if (!result || tab.signal.aborted) return;
       if (step === 'register') {
@@ -171,9 +175,13 @@
       location.replace('/');
     } catch (error) {
       if (tab.signal.aborted) return;
-      if (step === 'register') {
+      if (error === alreadyPaired) {
+        show('This device already has a dashboard approval. Open the approved browser profile or revoke its approval before pairing here.',
+          { login: Boolean(keys), pair: true });
+        byId('pair-recovery').open = true;
+      } else if (step === 'register') {
         show(error === denied
-          ? 'Pairing was refused. Check the code and the open terminal, or start a fresh invitation.'
+          ? 'Pairing was refused. Try the one-use link in your open terminal or start a fresh invitation.'
           : 'Pairing did not finish. Check Tailscale and your terminal, then retry.', { login: Boolean(keys), pair: true });
       } else if (until && error === denied) {
         setTimeout(() => verify('login', { until }), 2500);
@@ -184,7 +192,7 @@
     }
   }
 
-  function openWithConsent(step, code) {
+  function openWithConsent(step, claim) {
     try {
       if (localStorage.getItem(autoOpen) !== '1') localStorage.setItem(autoOpen, '1');
       if (document.cookie.split('; ').includes(pauseCookie + '=1')) {
@@ -193,7 +201,7 @@
     } catch {
       return storageUnavailable();
     }
-    verify(step, { code });
+    verify(step, { claim });
   }
 
   async function start() {
@@ -202,9 +210,9 @@
       const interrupted = sessionStorage.getItem(opening);
       sessionStorage.removeItem(opening);
       if (invitation) {
-        const code = invitation;
+        const link = invitation;
         invitation = undefined;
-        openWithConsent('register', code);
+        openWithConsent('register', { link });
         return;
       }
       if (!keys) {
@@ -223,11 +231,17 @@
   }
 
   byId('login').addEventListener('click', () => openWithConsent('login'));
+  pairCode.addEventListener('input', () => pairCode.setCustomValidity(''));
   byId('pair-form').addEventListener('submit', event => {
     event.preventDefault();
-    const code = pairCode.value;
+    const code = pairCode.value.toUpperCase().replace(/[\s-]/g, '');
+    if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) {
+      pairCode.setCustomValidity('Enter the eight letters from your terminal.');
+      pairCode.reportValidity();
+      return;
+    }
     pairCode.value = '';
-    openWithConsent('register', code);
+    openWithConsent('register', { code });
   });
   window.addEventListener('storage', event => {
     if (event.key === null || (event.key === autoOpen && event.newValue !== '1')) {

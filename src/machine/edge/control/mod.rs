@@ -11,7 +11,10 @@ use super::{
 };
 use crate::ingress::issuer::Slot;
 use crate::machine::{
-    control::{Agent, Answer, Check, Delivery, Reply, Request, Visitor, Welcome},
+    control::{
+        Agent, Answer, Check, Delivery, PairingClaim, PairingClaims, Reply, Request, Visitor,
+        Welcome,
+    },
     ipc,
     policy::digest,
 };
@@ -102,7 +105,8 @@ struct Invitation {
     id: Uuid,
     ends: u64,
     selected: Option<Uuid>,
-    claim: Option<[u8; 32]>,
+    claims: Option<PairingClaims>,
+    code_attempts: u8,
     compared: bool,
 }
 

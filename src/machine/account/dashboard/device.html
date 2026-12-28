@@ -21,7 +21,7 @@
     <section id="pairing" aria-label="Pairing instructions" hidden>
       <form id="pair-form">
         <label id="pair-code-label" for="pair-code">Pairing code</label>
-        <input class="lc-input lc-input--outline lc-input--md" type="password" data-slot="input" id="pair-code" autocomplete="off" required="required" pattern="[A-Fa-f0-9]{32}" aria-labelledby="pair-code-label">
+        <input class="lc-input lc-input--outline lc-input--md" type="text" data-slot="input" id="pair-code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" required="required" aria-labelledby="pair-code-label">
         <button class="lc-button lc-button--primary lc-button--md primary" data-slot="button" type="submit" id="pair">Pair this browser</button>
       </form>
       <details>
@@ -32,7 +32,7 @@
         <p>Enter the name you already use for SSH, such as <code>tower</code>. On the host, run <code>parcela ui --pair</code>.</p>
         <p>Keep the terminal open. Check that its dashboard address matches this page. Open its one-use link in this browser or paste its pairing code above.</p>
       </details>
-      <details>
+      <details id="pair-recovery">
         <summary>Already paired this device?</summary>
         <p>Try the original browser profile first. If its site data was cleared or you are switching profiles, list your approvals in the owner’s terminal.</p>
         <code id="devices-command">parcela ui --devices</code>
