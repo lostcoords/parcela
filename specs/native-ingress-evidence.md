@@ -21,6 +21,19 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Compact checkout services on 2026-12-28
+
+- **B1, B3.** The service rows share a compact list with aligned names,
+  statuses and actions. Endpoint details sit under their service. Startup
+  hooks have their own heading and spacing. Chromium previews covered
+  seven widths from 320 to 1366 pixels. The full dashboard fixture passed
+  in Chromium on macOS and in Chromium and Brave on Linux.
+- **B5, N2, N5, N8, N11, partial.** The standard and native checks passed
+  on macOS and Linux. Tower installed `db1b119650f6`. Running services,
+  the existing CA and paired approvals matched verification. The Mac
+  received the expected dashboard assets over HTTPS. Wariwari returned
+  HTTP 200 at `/` and `/up` with zero shares.
+
 ## Checkout spacing and Tailnet sharing on 2026-12-28
 
 - **B1, B3.** The expanded checkout aligns Services, service names, hooks,
