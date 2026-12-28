@@ -9,9 +9,9 @@ gem "stimulus-rails"
 gem "tailwindcss-rails", "~> 4.4"
 gem "puma", group: :development
 
-# Pin the 0.31.0 source until the gem is published.
-gem "lostcoords-ui", "0.31.0", git: "https://github.com/lostcoords/ui.git",
-  ref: "c892edc25387329af2118e80e9b6512aac655377"
+# Pin the 0.32.0 source until the gem is published.
+gem "lostcoords-ui", "0.32.0", git: "https://github.com/lostcoords/ui.git",
+  ref: "7f3e1bad41372cac518a1d82fa957353769c11e2"
 
 gem "kiln", "~> 0.5.0"
 gem "commonmarker", "~> 2.9", require: false

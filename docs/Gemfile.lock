@@ -1,9 +1,9 @@
 GIT
   remote: https://github.com/lostcoords/ui.git
-  revision: c892edc25387329af2118e80e9b6512aac655377
-  ref: c892edc25387329af2118e80e9b6512aac655377
+  revision: 7f3e1bad41372cac518a1d82fa957353769c11e2
+  ref: 7f3e1bad41372cac518a1d82fa957353769c11e2
   specs:
-    lostcoords-ui (0.31.0)
+    lostcoords-ui (0.32.0)
       actionview (>= 8.1)
       nokogiri (>= 1.16)
       railties (>= 8.1)
@@ -235,7 +235,7 @@ DEPENDENCIES
   commonmarker (~> 2.9)
   importmap-rails
   kiln (~> 0.5.0)
-  lostcoords-ui (= 0.31.0)!
+  lostcoords-ui (= 0.32.0)!
   propshaft
   puma
   rouge
@@ -288,7 +288,7 @@ CHECKSUMS
   kiln (0.5.0) sha256=c073aef6948cac54b162b885f917477fdaefd95a29729e50b66719c4bc33ac83
   logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
   loofah (2.25.3) sha256=545f14eef0cc2a7de80df560530d593232b7c07e515c5c4e37532d9cb5b0185c
-  lostcoords-ui (0.31.0)
+  lostcoords-ui (0.32.0)
   minitest (6.1.0) sha256=ff373595aa8888631e8a5463986a76b3845346ae6d7fa46e139c1633d418076e
   nio4r (2.7.5) sha256=6c90168e48fb5f8e768419c93abb94ba2b892a1d0602cb06eef16d8b7df1dca1
   nokogiri (1.19.7-aarch64-linux-gnu) sha256=8f5e15d299602456406e1f03a9f3456cceb33a0722811e818d2ee2214eb4c84a
