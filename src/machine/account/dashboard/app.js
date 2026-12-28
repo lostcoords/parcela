@@ -928,8 +928,9 @@
       body.append(note('This checkout has not run yet. Choose Start to review its commands and data.'), terminalStart(ws));
     }
     if (entries.length) {
-      body.append(element('h3', 'service-label', !ws.active && !retirementPending(ws) ? 'Last run' : 'Services',
-        count(entries.length)), serviceList(entries));
+      body.append(element('section', 'service-group',
+        element('h3', 'service-label', !ws.active && !retirementPending(ws) ? 'Last run' : 'Services',
+          count(entries.length)), serviceList(entries)));
     }
     const hooks = (ws.services || []).filter(service => hookLabel(ws, service.name));
     if (hooks.length) {
@@ -1160,7 +1161,7 @@
       row.append(controls);
     }
     const connection = more('route-' + ep.hostname, 'Connection details');
-    const info = indexed ? div('route-info') : row;
+    const info = div(indexed ? 'route-info' : 'service-access');
     if (indexed) {
       const summary = connection.querySelector('summary');
       summary.title = 'Connection details';
@@ -1197,7 +1198,11 @@
       connection.append(ep.local_timings ? localTimings(ep.local_timings)
         : note('Local request timings appear after the first app response.'));
     }
-    row.append(connection);
+    if (indexed) row.append(connection);
+    else {
+      info.append(connection);
+      row.append(info);
+    }
     return row;
   }
 

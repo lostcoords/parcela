@@ -431,16 +431,18 @@ a:hover { text-decoration: underline; text-underline-offset: 3px }
   margin: 0; font-size: 13px; color: var(--detail);
 }
 .details > * + * { margin-block-start: 20px }
-.details > .services { margin-block-start: 6px }
+.details > .run-hooks { margin-block-start: 24px }
 .details > .terminal { border: 0; padding-top: 0 }
 .checkout-tools { gap: 6px; padding-top: 2px }
 .checkout-tools .danger { margin-inline-start: auto }
 .warning .actions { margin-top: 5px }
-.services { min-width: 0 }
+.service-group, .services { display: grid; gap: 4px; min-width: 0 }
 .service, .reserved { display: grid; gap: 11px; min-width: 0 }
-.services > .service + .service { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px }
-.service-head { display: grid; align-items: center; grid-template-columns: clamp(112px, 20%, 180px) minmax(0, 1fr) auto; gap: 8px 12px }
+.services > .service { gap: 4px }
+.service-head { display: grid; align-items: center; min-height: 30px; grid-template-columns: clamp(112px, 20%, 180px) minmax(0, 1fr) auto; gap: 8px 12px }
 .service-name > strong { font-weight: 600; color: var(--foreground); font-size: 14px }
+.service-access { display: grid; min-width: 0; gap: 5px; padding-inline-start: 14px }
+.service-access .address { grid-template-columns: 100px minmax(0, 1fr) }
 .process-state > .muted { font-size: 12px }
 .service-head > .actions { justify-self: end; grid-column: 3; gap: 6px }
 .service button, .local-url button { font-size: 12px; min-height: 30px; padding: 4px 8px }
@@ -635,11 +637,11 @@ footer button { translate: none }
   .project-head .actions button { padding-inline: 8px }
   .project-head .actions .new-sibling { width: 44px; min-height: 44px }
   .checkout-tools .danger { margin-inline-start: 0 }
-  .address { grid-template-columns: minmax(0, 1fr) }
+  .address, .service-access .address { grid-template-columns: minmax(0, 1fr) }
   .address .local-url { gap: 6px 10px }
   .services .service-head, .run-hooks .service-head { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px }
-  .services .process-state, .run-hooks .process-state { grid-area: 2 / 1 / auto / -1 }
-  .services .service-head > .actions, .run-hooks .service-head > .actions { grid-area: 1 / 2 }
+  .services .process-state, .run-hooks .process-state { grid-area: 2 / 1 }
+  .services .service-head > .actions, .run-hooks .service-head > .actions { grid-area: 1 / 2 / 3 }
   .services .service-head button, .run-hooks .service-head button, .checkout-tools button { min-height: 44px }
   .service .terminal summary { padding-block: 4px }
   .row { grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 12px 14px }

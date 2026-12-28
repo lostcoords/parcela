@@ -2025,8 +2025,14 @@ try {
   const states = await serviceCard.locator('.process-state .badge').evaluateAll(badges =>
     badges.map(badge => badge.getBoundingClientRect().x));
   assert.equal(new Set(states).size, 1);
+  const rows = await serviceCard.locator(':scope > .service').evaluateAll(elements =>
+    elements.map(row => ({ top: row.offsetTop, bottom: row.offsetTop + row.offsetHeight,
+      border: getComputedStyle(row).borderTopWidth })));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].border, '0px');
+  assert(rows[1].top - rows[0].bottom <= 8, 'Service rows stay together');
   assert.equal(await serviceCard.locator('.address').first().getByText('Published', { exact: true }).count(), 0);
-  await serviceCard.getByText('Host only', { exact: true }).waitFor();
+  await serviceCard.locator('.service-access').getByText('Host only', { exact: true }).waitFor();
   const startup = expandedShop.locator('.run-hooks');
   await startup.getByRole('heading', { name: 'Startup hooks' }).waitFor();
   await startup.getByText('Before start', { exact: true }).waitFor();
