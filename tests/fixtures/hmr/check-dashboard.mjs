@@ -436,7 +436,6 @@ try {
     const filters = await box('.filter-row');
     const right = bounds => bounds.x + bounds.width;
     assert.equal(mark.x, filters.x);
-    assert.equal(right(await box('.new-sibling')), right(filters));
     assert.equal(right(await box('.project-group .row .actions button:last-child')), right(filters));
     assert.equal(mark.x, (await box('.disclosure .glyph-expand')).x);
     assert.equal(title.x, name.x);
@@ -445,12 +444,14 @@ try {
     return mark.x;
   }
   const firstColumn = await projectColumns();
-  assert.equal((await box('.project-head .glyph-branch')).x, (await box('.row .glyph-logs')).x);
+  assert.equal(await by('Add checkout').count(), 0);
+  assert.equal(await by('New checkout').count(), 0);
+  assert.equal(await by('Checkouts').count(), 1);
   assert(Math.abs(center(await box('.disclosure strong')) - center(await box('.checkout-status .badge'))) < 1);
   await page.setViewportSize({ width: 320, height: 568 });
   await projectColumns();
   assert.equal((await box('.row a.url span')).x, (await box('.disclosure strong')).x);
-  assert((await box('.new-sibling')).height >= 44);
+  assert((await by('Checkouts').boundingBox()).height >= 44);
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
   const motionCard = page.locator('.checkout-card').first();
@@ -664,9 +665,8 @@ try {
   await nav('Projects');
   assert.deepEqual(writes, [['/api/login', { ticket }]]);
 
-  const storefrontHeader = page.locator('.project-head').filter({ hasText: 'storefront' });
-  await click('New checkout', storefrontHeader);
-  await dialog.getByRole('heading', { name: 'Choose a source checkout' }).waitFor();
+  await click('Checkouts');
+  await dialog.getByRole('heading', { name: 'Checkouts' }).waitFor();
   await dialog.locator('select').selectOption(workspaceId(2));
   await click('New checkout', dialog);
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
@@ -679,6 +679,8 @@ try {
   const payments = workspaces[1];
   const long = checkout(2, 'payments-for-international-storefront-checkout', 'storefront', 'ready', 'preview');
   long.path = '/home/ari/workspace/storefront/checkouts/' + long.name;
+  long.services[1].name = 'international-storefront-checkout-notifications';
+  long.services[1].restartable = true;
   const [longWeb] = long.endpoints;
   workspaces[1] = long;
   await click('Refresh');
@@ -696,7 +698,14 @@ try {
   }
   await longRow.locator('.disclosure').click();
   await longRow.getByText(longWeb.url, { exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 568 });
   await by('Copy URL', longRow).waitFor();
+  const worker = longRow.locator('.service-head').filter({ hasText: long.services[1].name });
+  const workerName = await worker.locator('.service-name').boundingBox();
+  const workerActions = await worker.locator('.actions').boundingBox();
+  assert(workerActions.y >= workerName.y + workerName.height, 'Long service names get the full row on phones');
+  const localUrl = await longRow.locator('.local-url').boundingBox();
+  assert((await by('Copy URL', longRow).boundingBox()).y >= localUrl.y + localUrl.height);
   await noOverflow();
   await longRow.locator('.disclosure').click();
   workspaces[1] = payments;
@@ -704,7 +713,7 @@ try {
   await click('Refresh');
   await longRow.waitFor({ state: 'detached' });
   await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
-  await click('Add checkout');
+  await click('Checkouts');
   await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
   assert.equal(await dialog.locator('select').count(), 0);
   assert.equal(await by('New checkout', dialog).count(), 0);
@@ -858,7 +867,7 @@ try {
   stale = false;
   await click('Done', dialog);
   const sourceCheckout = dialog.getByRole('combobox', { name: 'Source checkout' });
-  await click('Add checkout');
+  await click('Checkouts');
   assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(nodes => nodes.map(node => node.value)),
     [1, 2, 3, 4, 5].map(workspaceId));
   await dialog.locator('summary').click();
@@ -881,7 +890,7 @@ try {
   await dialog.getByText(/detached HEAD/).waitFor();
   await click('Cancel', dialog);
   // Even a review with an approval must identify the exact Git commit.
-  await click('Add checkout');
+  await click('Checkouts');
   await click('New checkout', dialog);
   await dialog.getByLabel('Checkout name').fill('signup');
   stale = true;
@@ -890,7 +899,7 @@ try {
   stale = false;
   assert.equal(await by('Create checkout', dialog).count(), 0);
   await click('Cancel', dialog);
-  await click('Add checkout');
+  await click('Checkouts');
   assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
   assert.equal(inventories, 0);
   await click('Browse checkouts', dialog);
@@ -920,7 +929,9 @@ try {
   await dialog.getByText('b'.repeat(40)).waitFor();
   assert.equal(writes.length, 1);
   await click('Cancel', dialog);
-  await click('Browse checkouts', env('storefront'));
+  await click('Checkouts');
+  assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
+  await click('Browse checkouts', dialog);
   await find.fill('not-a-match');
   await dialog.getByText('No matching checkouts.').waitFor();
   assert.equal(inventories, 2);
@@ -1318,7 +1329,9 @@ try {
   await dialog.getByText('feature', { exact: true }).waitFor();
   await click('Done', dialog);
   const beforeCheckout = writes.length;
-  await click('New checkout', preview);
+  await click('Checkouts');
+  assert.equal(await sourceCheckout.inputValue(), workspaceId(7));
+  await click('New checkout', dialog);
   await dialog.getByLabel('Checkout name').fill('signup');
   await click('Review checkout', dialog);
   await dialog.getByText(/Unrecorded edits stay in the original folder/).waitFor();
@@ -1351,7 +1364,7 @@ try {
   await noOverflow();
   await click('Cancel', dialog);
   missing.source_state = 'missing';
-  await click('Add checkout');
+  await click('Checkouts');
   assert.equal(await sourceCheckout.inputValue(), workspaceId(7));
   await by('New checkout', dialog).waitFor();
   assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
@@ -1426,7 +1439,7 @@ try {
   await click('Refresh');
   await fullReserved(oldStore).waitFor();
   assert.equal(await page.locator('article details[open]').count(), 3);
-  await click('Add checkout');
+  await click('Checkouts');
   // Limit registration to the two verified sources in this project.
   assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(options => options.map(o => o.value)),
     [workspaceId(1), workspaceId(2)]);
@@ -1435,7 +1448,9 @@ try {
   await noOverflow();
   assert.equal(await by('Inspect', preview).count(), 0);
   assert((await preview.innerText()).includes('reconnect PATH'));
-  await click('New checkout', env('payments'));
+  await click('Checkouts');
+  await sourceCheckout.selectOption(workspaceId(2));
+  await click('New checkout', dialog);
   await dialog.getByText(workspaces[1].path, { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('combobox').count(), 0);
   await dialog.getByLabel('Checkout name').fill('../escape');
@@ -2025,19 +2040,33 @@ try {
   const states = await serviceCard.locator('.process-state .badge').evaluateAll(badges =>
     badges.map(badge => badge.getBoundingClientRect().x));
   assert.equal(new Set(states).size, 1);
-  const rows = await serviceCard.locator(':scope > .service').evaluateAll(elements =>
-    elements.map(row => ({ top: row.offsetTop, bottom: row.offsetTop + row.offsetHeight,
-      border: getComputedStyle(row).borderTopWidth })));
-  assert.equal(rows.length, 2);
-  assert.equal(rows[1].border, '0px');
-  assert(rows[1].top - rows[0].bottom <= 8, 'Service rows stay together');
+  const rows = serviceCard.locator(':scope > .service');
+  assert.equal(await rows.count(), 2);
+  const service = rows.filter({ hasText: 'Host only' });
+  assert.equal(await service.count(), 1);
+  const address = service.locator('.address');
+  const shareAction = by('Share on Tailscale', service);
+  assert(Math.abs(center(await address.boundingBox()) - center(await shareAction.boundingBox())) < 1);
+  assert.equal(await service.locator('a[href*=".localhost"]').count(), 0);
+  assert.equal(await expandedShop.locator('.checkout-name').getByText('Ready').count(), 1);
+  assert.equal(await expandedShop.locator('.checkout-footer').getByText('Technical details').count(), 1);
   assert.equal(await serviceCard.locator('.address').first().getByText('Published', { exact: true }).count(), 0);
   await serviceCard.locator('.service-access').getByText('Host only', { exact: true }).waitFor();
-  const startup = expandedShop.locator('.run-hooks');
+  const startup = expandedShop.locator('.service-group').filter({ has: page.locator('.run-hooks') });
   await startup.getByRole('heading', { name: 'Startup hooks' }).waitFor();
   await startup.getByText('Before start', { exact: true }).waitFor();
   await startup.getByText('Completed', { exact: true }).waitFor();
   assert.equal(await serviceCard.getByText('Before start', { exact: true }).count(), 0);
+  assert.equal((await startup.locator('.badge').boundingBox()).x, states[0]);
+  for (const width of [768, 390, 320]) {
+    await page.setViewportSize({ width, height: 568 });
+    await noOverflow();
+    const url = await address.boundingBox();
+    const share = await shareAction.boundingBox();
+    assert(share.x >= right(url) || share.y >= url.y + url.height);
+    if (width === 320) assert(share.height >= 44);
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
   await expandedShop.locator('.disclosure').click();
   await expandedShop.locator('.checkout-panel').waitFor({ state: 'detached' });
   workspaces[0].services.pop();
@@ -2070,7 +2099,7 @@ try {
   // A paired owner may prepare a verified stopped Git sibling. Browsing
   // and cancelling the review never commits or runs it.
   const beforePairedReview = writes.length;
-  await click('Add checkout');
+  await click('Checkouts');
   await sourceCheckout.selectOption(workspaceId(1));
   await click('New checkout', dialog);
   await dialog.getByLabel('Checkout name').fill('signup');
@@ -2081,7 +2110,9 @@ try {
   await env('storefront').locator('.disclosure').click();
   assert.equal(await copy.count(), 0);
   assert.equal(inventories, 5);
-  await click('Browse checkouts', env('storefront'));
+  await click('Checkouts');
+  assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
+  await click('Browse checkouts', dialog);
   await dialog.getByText(/terminal commands refer to the host/).waitFor();
   await dialog.getByText('payments', { exact: true }).waitFor();
   assert.equal(await dialog.locator('a').count(), 0);
@@ -2136,7 +2167,10 @@ try {
       return document.querySelectorAll('a[data-expires]').length;
     } finally { Date.now = clock; }
   }, exampleShare.expires_at), 0);
-  assert.equal(await by('New checkout', env('storefront')).count(), 1);
+  await click('Checkouts');
+  assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
+  assert.equal(await by('New checkout', dialog).count(), 1);
+  await click('Close', dialog);
   await noOverflow();
   workspaces[0].shares[0].run = workspaceId(720);
   await click('Refresh');

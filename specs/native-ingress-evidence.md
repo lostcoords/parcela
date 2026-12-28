@@ -21,6 +21,23 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Checkout card and actions on 2026-12-28
+
+- **B1, B3, partial.** On macOS, headless Chromium and Brave passed the
+  local and paired dashboard fixture for jj change `vrnwuxvz`. It covered the
+  **Checkouts** source picker, Git and jj reviews, local links, host-only
+  text, reservations, service actions and separate hooks. Chromium also
+  displayed long checkout names, service names and URLs at 12 widths
+  from 320 to 1366 pixels without horizontal overflow. These tests used
+  simulated dashboard responses. The installed device guest, live pairing
+  and Linux browser checks were not run.
+- **B5, N2, N5, partial.** On macOS, `scripts/check` passed with Python
+  3.14 and the physical path to the user temporary directory. The default
+  symlinked path failed SQLite checks, and system Python lacked
+  `Path.hardlink_to`. Ignored and platform-specific tests remain unverified.
+  `scripts/check-native` passed 100 forwarding cycles without a WebSocket
+  or HTTP/2 reconnect, 27 HTTP cases and the grant withdrawal checks.
+
 ## Compact checkout services on 2026-12-28
 
 - **B1, B3.** The service rows share a compact list with aligned names,

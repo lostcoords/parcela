@@ -386,7 +386,9 @@
     const actions = $('#actions');
     actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, variant: 'ghost' }));
     if (view === 'projects') {
-      actions.prepend(button('Add checkout', addCheckout, { glyph: 'plus', variant: 'primary' }));
+      const checkouts = button('Checkouts', manageCheckouts, { glyph: 'branch', variant: 'ghost' });
+      checkouts.setAttribute('aria-haspopup', 'dialog');
+      actions.prepend(checkouts);
     }
     const toolbar = $('#toolbar');
     toolbar.hidden = true;
@@ -476,8 +478,8 @@
       button('Clear filters', () => navigate(view, project)));
   }
 
-  function addCheckout() {
-    openDialog('Add a checkout');
+  function manageCheckouts() {
+    openDialog('Checkouts');
     const sources = state.workspaces.filter(ws => (!project || ws.project === project) && canRegisterSibling(ws));
     const instructions = div('instructions',
       note('Open the project folder in a terminal on the host. Review its commands and readiness checks.'),
@@ -494,11 +496,11 @@
       return;
     }
     const actions = div('actions checkout-actions');
-    const hint = note('');
+    const hint = note('Browse to register an existing checkout. New checkouts stay stopped until you start them.');
     const source = sourcePicker(sources, ws => {
-      actions.replaceChildren(browseButton(ws, { variant: 'primary' }));
-      hint.textContent = 'Browse to register an existing checkout. New environments stay stopped until you start them.';
-      actions.append(newWorktreeButton(ws));
+      actions.replaceChildren(
+        button('Browse checkouts', () => browseWorktrees(ws), { variant: 'primary', glyph: 'projects' }),
+        newWorktreeButton(ws));
     });
     panel.append(source, hint, actions, element('details', 'terminal',
       element('summary', '', 'Add a different project from the terminal'), instructions));
@@ -525,11 +527,23 @@
     return label;
   }
 
-  function disclosure(key, title, detail) {
+  function checkoutTitle(ws, reveal, status) {
+    const key = ws.workspace;
+    const name = element(reveal ? 'h2' : 'strong', '', clean(ws.name));
+    const path = pathLabel(clean(ws.path));
+    const identity = status
+      ? div('stack', div('checkout-name', name, status), path)
+      : div('stack', name, path);
+    if (reveal) {
+      name.tabIndex = -1;
+      name.dataset.key = 'toggle-' + key;
+      return div('checkout-title', icon('branch'), identity);
+    }
     const toggle = button('', () => toggleCheckout(key), { variant: 'row', classes: 'disclosure', key: 'toggle-' + key });
-    toggle.append(icon('expand'), div('stack', element('strong', '', title), pathLabel(detail)));
+    toggle.append(icon('expand'), identity);
     toggle.setAttribute('aria-expanded', String(expanded === key));
-    toggle.title = detail;
+    if (status) toggle.setAttribute('aria-controls', 'details-' + key);
+    toggle.title = clean(ws.path);
     return toggle;
   }
 
@@ -632,7 +646,7 @@
     return link;
   }
 
-  function urlLabel(ws, endpoint, full = false) {
+  function urlLabel(ws, endpoint) {
     if (!endpoint) return text('No URL', 'muted');
     const href = address(ws, endpoint);
     const title = href || endpointUrl(endpoint);
@@ -640,23 +654,29 @@
     if (privateDevice && endpoint.transport === 'loopback') {
       const host = text('Host only', 'count');
       host.title = title + ' opens only on the host';
-      return full ? code(title) : host;
+      return host;
     }
-    if (!href) return full ? code(title) : text('No live URL', 'muted');
-    const key = 'open-' + endpoint.hostname;
-    if (!full) {
-      const link = appLink(href, key, href.replace('https://', ''));
-      link.setAttribute('aria-label', 'Open ' + href + ' in a new tab');
-      return link;
-    }
+    if (!href) return text('No live URL', 'muted');
+    const link = appLink(href, 'open-' + endpoint.hostname, href.replace('https://', ''));
+    link.setAttribute('aria-label', 'Open ' + href + ' in a new tab');
+    return link;
+  }
 
-    const url = code(href);
-    const link = appLink(href, key, 'Open', url);
-    url.id = 'local-' + endpoint.hostname;
-    const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + endpoint.hostname);
+  function localAddress(ws, ep) {
+    const audience = div('audience', text(privateDevice ? 'Host only' : 'Local URL'),
+      ep.route !== 'published' ? text(label(ep.route), 'route-state') : null);
+    const href = address(ws, ep);
+    const url = code(endpointUrl(ep) || 'Invalid local URL');
+    if (!href) return { row: div('address', audience, url) };
+
+    const link = appLink(href, 'open-' + ep.hostname, url);
+    link.classList.add('local-url');
+    link.setAttribute('aria-label', 'Open');
+    url.id = 'local-' + ep.hostname;
+    const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + ep.hostname);
     link.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
-    return div('local-url', link, copy);
+    return { row: div('address', audience, link), copy };
   }
 
   function copyButton(label, value, message, key) {
@@ -740,7 +760,7 @@
       noun(groups[filter].length, 'checkout');
     $('#toolbar').hidden = !state.workspaces.length;
     if (!state.workspaces.length) return empty('No projects yet', 'Add a checkout to review its commands before the first run.',
-      button('View instructions', addCheckout), 'projects');
+      button('View instructions', manageCheckouts), 'projects');
 
     const body = div('sections');
     if (!loading && (!names || checked !== state.health.usage?.names)) {
@@ -787,35 +807,7 @@
   function projectHeader(id, items) {
     const open = button(clean(id), () => navigate('projects', id), { variant: 'ghost', classes: 'project-link', key: 'project-' + id });
     const title = element('h2', '', projectMark(id), open, count(items.length));
-    const header = div('project-head', title);
-    const sources = items.filter(canRegisterSibling);
-    if (!sources.length) return header;
-
-    // A project name does not identify a repository. Keep the choice among
-    // matching source folders explicit before inspecting or creating siblings.
-    function choose(create) {
-      if (sources.length === 1) {
-        if (create) nameWorktree(sources[0]);
-        else browseWorktrees(sources[0]);
-        return;
-      }
-      openDialog('Choose a source checkout');
-      const cancel = button('Cancel', closeDialog);
-      panel.append(sourcePicker(sources, ws => {
-        const action = create ? newWorktreeButton : browseButton;
-        footer.replaceChildren(cancel, action(ws, { variant: 'primary' }));
-      }));
-    }
-    const browse = button('Checkouts', () => choose(false),
-      { variant: 'ghost', glyph: 'branch', key: 'browse-project-' + id });
-    const create = button('New checkout', () => choose(true),
-      { variant: 'ghost', glyph: 'plus', only: true, classes: 'new-sibling', key: 'create-project-' + id });
-    for (const action of [browse, create]) {
-      action.setAttribute('aria-haspopup', 'dialog');
-      action.setAttribute('aria-description', sources.length === 1 ? clean(sources[0].path) : clean(id));
-    }
-    header.append(div('actions', browse, create));
-    return header;
+    return div('project-head', title);
   }
 
   function logButton(ws) {
@@ -859,11 +851,6 @@
   function checkoutRow(ws, reserved, reveal) {
     const key = ws.workspace;
     const open = reveal || expanded === key;
-    const local = endpoints(ws);
-    const primary = local.find(e => address(ws, e)) || local[0];
-    const app = !open && privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
-    const urls = open ? text(checkoutType(ws), 'muted') : div('urls', app || urlLabel(ws, primary));
-    if (!open && local.length > 1) urls.append(count('+' + (local.length - 1)));
     const actions = div('actions');
     if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
     if (retirementPending(ws)) {
@@ -881,32 +868,30 @@
     }
     const status = div('stack checkout-status', workspaceBadge(ws));
     if (sharingIssues(ws).length) status.append(text('Sharing issue', 'badge busy'));
-    if (!open && hasLiveRun(ws)) {
-      const size = serviceEntries(ws, local).length;
+    const row = div('row checkout', checkoutTitle(ws, reveal, open ? status : null));
+    const item = element('article', open ? 'checkout-card expanded' : 'checkout-card', row);
+    item.id = 'checkout-' + key;
+    if (open) {
+      row.append(text(checkoutType(ws), 'checkout-kind'));
+      const body = div('checkout-panel', details(ws, reserved));
+      body.id = 'details-' + key;
+      item.append(body);
+    } else {
+      const local = endpoints(ws);
+      const primary = local.find(e => address(ws, e)) || local[0];
+      const app = privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
+      const urls = div('urls', app || urlLabel(ws, primary));
+      if (local.length > 1) urls.append(count('+' + (local.length - 1)));
+      const size = hasLiveRun(ws) && serviceEntries(ws, local).length;
       if (size) {
         const jump = button(noun(size, 'service'), () => navigate('projects', ws.project, key),
           { variant: 'ghost', classes: 'service-jump', key: 'services-' + key, glyph: 'services' });
         jump.setAttribute('aria-description', clean(ws.path));
         status.append(jump);
       }
+      row.append(status, urls);
     }
-    const title = reveal
-      ? div('checkout-title', icon('branch'), div('stack', element('h2', '', clean(ws.name)), pathLabel(clean(ws.path))))
-      : disclosure(key, clean(ws.name), clean(ws.path));
-    const row = div('row checkout', title, status, urls, actions);
-    const item = element('article', open ? 'checkout-card expanded' : 'checkout-card', row);
-    item.id = 'checkout-' + key;
-    if (reveal) {
-      const heading = title.querySelector('h2');
-      heading.tabIndex = -1;
-      heading.dataset.key = 'toggle-' + key;
-    }
-    if (open) {
-      const body = div('checkout-panel', details(ws, reserved));
-      body.id = 'details-' + key;
-      if (!reveal) title.setAttribute('aria-controls', body.id);
-      item.append(body);
-    }
+    row.append(actions);
     return item;
   }
 
@@ -928,23 +913,27 @@
       body.append(note('This checkout has not run yet. Choose Start to review its commands and data.'), terminalStart(ws));
     }
     if (entries.length) {
-      body.append(element('section', 'service-group',
-        element('h3', 'service-label', !ws.active && !retirementPending(ws) ? 'Last run' : 'Services',
-          count(entries.length)), serviceList(entries)));
+      const title = !ws.active && !retirementPending(ws) ? 'Last run' : 'Services';
+      body.append(processGroup(title, 'services', entries));
     }
     const hooks = (ws.services || []).filter(service => hookLabel(ws, service.name));
     if (hooks.length) {
-      body.append(element('section', 'run-hooks', element('h3', '', ws.teardown ? 'Run hooks' : 'Startup hooks'),
-        ...hooks.map(service => serviceRow(ws, service.name, service))));
+      body.append(processGroup(ws.teardown ? 'Run hooks' : 'Startup hooks', 'run-hooks',
+        hooks.map(service => ({ ws, name: service.name, service }))));
     }
     if (privateDevice && local.length && !state.capabilities.tailnet && !state.capabilities.lan) {
       body.append(note('App sharing is off for this account.'));
     }
     if (reserved.length) {
-      body.append(div('reserved', element('h3', '', 'Reserved names'),
-        note('These addresses are inactive. They count toward your quota until you retire this checkout.'),
-        ...reserved.map(url => code(url))));
+      body.append(element('section', 'reserved', element('h3', '', 'Reserved names'),
+        div('reserved-list', note('These addresses are inactive. They count toward your quota until you retire this checkout.'),
+          ...reserved.map(url => code(url)))));
     }
+    body.append(checkoutFooter(ws, entries));
+    return body;
+  }
+
+  function checkoutFooter(ws, entries) {
     const actions = div('actions checkout-tools');
     if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
       actions.append(button('Inspect checkout', () => {
@@ -953,14 +942,11 @@
         checkoutInspection(ws, true);
         footer.replaceChildren(button('Done', closeDialog, { variant: 'ghost' }));
       }, { variant: 'ghost', glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
-      actions.append(browseButton(ws, { key: 'inspect-worktrees-' + ws.workspace }));
-      if (canRegisterSibling(ws)) actions.append(newWorktreeButton(ws, { key: 'new-worktree-' + ws.workspace }));
     }
     if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
-      actions.append(button('Commands & data', () => review(ws, 'inspect'), { variant: 'ghost', key: 'data-' + ws.workspace }));
+      actions.append(button('Commands & data', () => review(ws, 'inspect'), { variant: 'ghost', glyph: 'settings', key: 'data-' + ws.workspace }));
     }
     if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + ws.workspace }));
-    if (actions.childElementCount) body.append(actions);
     const technical = more('technical-' + ws.workspace, 'Technical details');
     if (Object.keys(ws.ports || {}).length) {
       technical.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
@@ -979,10 +965,8 @@
       const title = ws.vcs === 'git' ? 'List Git worktrees' : 'List jj workspaces';
       technical.append(fields({ [privateDevice ? title + ' on the host' : title]: code('parcela -w ' + ws.workspace + ' status --worktrees') }));
     }
-    body.append(technical);
-    return body;
+    return div('checkout-footer', technical, actions);
   }
-
 
   function routeHelp(ws, ep) {
     if (privateDevice && ep.route === 'published') {
@@ -1028,7 +1012,7 @@
   }
 
   function more(key, title) {
-    const summary = element('summary', '', title);
+    const summary = element('summary', '', icon('expand'), title);
     summary.dataset.key = key;
     const panel = element('details', 'terminal', summary);
     panel.open = openPanels.has(key);
@@ -1048,10 +1032,11 @@
     return [...entries.values()];
   }
 
-  function serviceList(entries) {
-    const list = div('services');
-    for (const { ws, name, service, ep } of entries) list.append(serviceRow(ws, name, service, ep));
-    return list;
+  function processGroup(title, classes, entries) {
+    const heading = element('h3', 'service-label', title);
+    if (classes === 'services') heading.append(count(entries.length));
+    const rows = entries.map(({ ws, name, service, ep }) => serviceRow(ws, name, service, ep));
+    return element('section', 'service-group', heading, div(classes, ...rows));
   }
 
   function hasLiveRun(ws) {
@@ -1122,7 +1107,7 @@
     const title = hookLabel(ws, name) || clean(name);
     const identity = div('service-name', element('strong', '', title));
     const status = div('process-state');
-    const header = div('service-head', identity, status);
+    const header = div('service-head', div('service-summary', identity, status));
     if (!service && hasLiveRun(ws)) status.append(badge('pending'));
     if (service) {
       const detail = exitDetail(service);
@@ -1152,33 +1137,32 @@
     if (!ep) return row;
 
     const [share] = grantsFor(ws, ep);
-    const controls = shareButton(ws, ep);
+    const controls = serviceControls(ws, ep);
     // Keep the action next to Host only on paired devices. Put policy
     // notices and management for an existing grant in Connection details.
-    const offerShare = privateDevice && indexed && !share && controls?.querySelector('button');
+    const offerShare = privateDevice && indexed && !share && controls.querySelector('button');
     if (offerShare) {
       controls.classList.add('port-sharing');
       row.append(controls);
     }
-    const connection = more('route-' + ep.hostname, 'Connection details');
+    const connection = more('route-' + ep.hostname, indexed ? null : 'Connection details');
     const info = div(indexed ? 'route-info' : 'service-access');
     if (indexed) {
       const summary = connection.querySelector('summary');
       summary.title = 'Connection details';
       summary.setAttribute('aria-label', 'Connection details for ' + clean(name));
-      summary.replaceChildren(icon('expand'));
       connection.append(info);
     }
-    const local = div('address', div('audience', text(privateDevice ? 'Host only' : 'Local URL'),
-      ep.route !== 'published' ? text(label(ep.route), 'route-state') : null), urlLabel(ws, ep, true));
+    const { row: local, copy } = localAddress(ws, ep);
     info.append(local);
+    if (copy) controls.prepend(copy);
     if (share) {
       const link = sharedApp(ws, share, true);
       const shared = div('address', div('audience', text(networkName(share)), text(label(shareState(share)), 'route-state')),
         div('stack', link || code(clean(share.url)), link ? shortApp(share) : null));
       info.append(shared);
     }
-    if (controls && !offerShare) info.append(controls);
+    if (controls.childElementCount && !offerShare) info.append(controls);
 
     connection.append(fields({
       Owner: clean(ws.account) + ' · ' + clean(ws.path),
@@ -1270,7 +1254,7 @@
       element('p', '', shareAdvice(share)), div('actions', action)));
   }
 
-  function shareButton(ws, ep) {
+  function serviceControls(ws, ep) {
     const [grant] = grantsFor(ws, ep);
     if (grant) return div('actions', manageAccess(grant), endSharing(ws, grant));
     const controls = div('actions');
@@ -1298,7 +1282,7 @@
         { glyph: 'access', key: 'share-' + network + '-' + ep.hostname }));
       }
     }
-    return controls.childElementCount ? controls : null;
+    return controls;
   }
 
   function grantFields(share, link) {
@@ -2384,10 +2368,6 @@
       element('h3', '', name), input, note('Use lowercase letters, numbers and internal hyphens.'));
     footer.append(submit);
     input.focus();
-  }
-
-  function browseButton(ws, options) {
-    return button('Browse checkouts', () => browseWorktrees(ws), { variant: 'ghost', glyph: 'projects', ...options });
   }
 
   function browseWorktrees(ws) {

@@ -68,6 +68,16 @@ try {
     const dialog = page.getByRole('dialog');
     const button = (where, name) => where.getByRole('button', { name, exact: true });
     const row = path => page.getByRole('article').filter({ has: page.getByText(path, { exact: true }) });
+    const fromMain = async action => {
+      await button(page, 'Checkouts').click();
+      const source = dialog.getByLabel('Source checkout');
+      if (await source.count()) {
+        const workspace = (await state()).workspaces.find(w => w.path === main);
+        await source.selectOption(workspace.workspace);
+      }
+      await dialog.getByText(main, { exact: true }).waitFor();
+      await button(dialog, action).click();
+    };
     const confirm = async name => {
       await dialog.getByText(sibling, { exact: true }).first().waitFor();
       await button(dialog, name).click();
@@ -83,7 +93,7 @@ try {
       case 'git-create':
         await dialog.waitFor({ state: 'hidden' });
         await button(page, 'sample').click();
-        await button(row(main), 'New checkout').click();
+        await fromMain('New checkout');
         await dialog.getByLabel('Checkout name').fill('paired');
         await button(dialog, 'Review checkout').click();
         await confirm('Create checkout');
@@ -93,7 +103,7 @@ try {
         await confirm('Remove from Parcela');
         break;
       case 'git-register':
-        await button(row(main), 'Browse checkouts').click();
+        await fromMain('Browse checkouts');
         await button(dialog.locator('.worktree').filter({ hasText: sibling }), 'Register checkout').click();
         await confirm('Register checkout');
         break;

@@ -13,18 +13,18 @@ parcela status --worktrees
 
 The first command shows what the project would run. The second lists the checkouts Git or jj knows about and any matching registrations. It doesn't start your user service, register a directory or snapshot working changes.
 
-In the [dashboard](/docs/dashboard), choose the project under **Projects**. If the checkout you want is missing, choose **Browse Git worktrees** or **Browse jj workspaces** on a checkout in the same repository.
+In the [dashboard](/docs/dashboard), choose the project under **Projects**. Open **Checkouts**, select a source folder in the same repository and choose **Browse checkouts**.
 
 You can register a checkout in a local or paired browser. Check the full path and revision before choosing **Register checkout**. Registration leaves the checkout stopped.
 
 ## Create a checkout
 
-In your local or paired dashboard, open **Projects** and choose the project. Match the source folder, especially if several checkouts have the same name.
+In your local or paired dashboard, open **Checkouts** in **Projects**. Match the source folder, especially if several checkouts have the same name. Choose **New checkout**.
 
-| Repository | What to choose | What Parcela creates |
-| --- | --- | --- |
-| Git | **New worktree** | A detached worktree at the commit you reviewed. Your original branch stays where it is. |
-| jj | **New workspace** | A workspace based on the last recorded revision. Edits jj hasn't recorded stay in the source folder. |
+| Repository | What Parcela creates |
+| --- | --- |
+| Git | A detached worktree at the commit you reviewed. Your original branch stays where it is. |
+| jj | A workspace based on the last recorded revision. Edits jj hasn't recorded stay in the source folder. |
 
 Enter a name such as `signup`. Review the destination, project and revision before you confirm. That revision must include `parcela.yaml`. The new checkout stays stopped until you start it.
 

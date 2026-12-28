@@ -33,7 +33,7 @@ A single workspace result has a `workspace` ID. Keep it as `WORKSPACE`. Outside 
 
 Use `parcela -C "$CHECKOUT" --json status --worktrees` for read-only Git or jj discovery. For a terminal listing with full IDs, use `parcela status --worktrees -v`. Match the full path and revision. Never snapshot a working copy during discovery.
 
-With authorization, run `parcela -C "$CHECKOUT" --json create trial`. Git creates a detached worktree from the checked commit. jj creates a workspace from the working copy. Follow the returned path to the new stopped checkout. Review it again before starting. A local or paired owner can use **New worktree** for Git or **New workspace** for jj. Dashboard jj creation uses the recorded revision and leaves pending edits out. After an approved move, reconnect only the original stopped directory with `parcela -w "$WORKSPACE" reconnect "$CHECKOUT"`.
+With authorization, run `parcela -C "$CHECKOUT" --json create trial`. Git creates a detached worktree from the checked commit. jj creates a workspace from the working copy. Follow the returned path to the new stopped checkout. Review it again before starting. In **Projects**, a local or paired owner can open **Checkouts**, verify the source path and choose **New checkout** for Git or jj. Dashboard jj creation uses the recorded revision and leaves pending edits out. After an approved move, reconnect only the original stopped directory with `parcela -w "$WORKSPACE" reconnect "$CHECKOUT"`.
 
 ### Check data and tools
 

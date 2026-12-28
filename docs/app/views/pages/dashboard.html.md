@@ -1,6 +1,6 @@
 # Use the dashboard
 
-Open your saved dashboard in the browser profile you usually use. From **Projects**, select a checkout to read logs or control its services. For a [new device or a lost private bookmark](#use-a-different-computer), use the SSH instructions below.
+Open your saved dashboard in the browser profile you usually use. In **Projects**, expand a checkout to see its services. Each web service shows its URL and sharing controls. Startup hooks have a separate section. Use the footer to inspect the checkout or review its commands and data. For a [new device or a lost private bookmark](#use-a-different-computer), use the SSH instructions below.
 
 Run `parcela ui` on the computer running your app. For a local browser, choose `l` if prompted and open the one-use link on that computer. It signs you in as the account that requested it. Keep the link private.
 
@@ -29,7 +29,7 @@ To find a stopped checkout or an inactive address, search **Projects** by direct
 | You want to | Where to look |
 | --- | --- |
 | Open a local app | On the host, choose a linked port in **Services** to open the verified local HTTPS URL in a new tab. |
-| Find a checkout you haven't registered | Find a checkout in the same repository. Choose **Browse Git worktrees** or **Browse jj workspaces**. |
+| Find a checkout you haven't registered | In **Projects**, open **Checkouts**. Select a source in the same repository and choose **Browse checkouts**. |
 | Match a run to your terminal | Open **Technical details** for the workspace and run IDs. |
 | Find the first failure | In **Issues**, open the affected checkout. Check **Logs** for that service. |
 | Check an access request | In **Browser access**, compare the code with the person who asked to connect. |
@@ -39,9 +39,9 @@ To find a stopped checkout or an inactive address, search **Projects** by direct
 
 For a new project, open its directory in your usual terminal on the host. Run `parcela init` and review `parcela.yaml`. Run `parcela up` so later starts can find the tools on your PATH. Refresh **Projects** and choose the project name.
 
-To register a checkout without running its commands, use `parcela init --inputs`. **Add checkout** shows both options.
+To register a checkout without running its commands, use `parcela init --inputs`. You can find both commands under **Checkouts** in **Projects**.
 
-For a project already in **Projects**, choose **New worktree** for Git or **New workspace** for jj. Check the source path, the commit and the folder Parcela will create. Your pending edits stay in the original folder. You can also [register a checkout that already exists](/docs/worktrees#find-a-sibling).
+For a project already in **Projects**, open **Checkouts**. Select the source folder and choose **New checkout**. Check the source path, the commit and the folder Parcela will create. Your pending edits stay in the original folder. You can also [register a checkout that already exists](/docs/worktrees#find-a-sibling).
 
 New checkouts stay stopped. Open **Start** to review the first run. If you use tools from your terminal, copy the start command for the new folder and run it on the host with those tools active. Each checkout has its own private inputs.
 

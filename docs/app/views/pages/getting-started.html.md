@@ -2,7 +2,7 @@
 
 Already paired? Open your dashboard bookmark in that browser profile. In **Projects**, select your checkout to see its status, read logs or restart a service.
 
-To develop a separate change, select **New workspace** for jj or **New worktree** for Git. Review the source revision and folder, then create the stopped checkout. Select **Start** to review its commands and data. If your tools come from your terminal, use the start command shown for the new folder on the host.
+To develop a separate change, open **Checkouts** in **Projects**, choose the source folder and select **New checkout**. Review the source revision and folder, then create the stopped checkout. Select **Start** to review its commands and data. If your tools come from your terminal, use the start command shown for the new folder on the host.
 
 [Pair another browser or recover your bookmark](/docs/shared-machines#pair-a-browser-over-ssh). For terminal options, use [the CLI reference](/docs/cli).
 
