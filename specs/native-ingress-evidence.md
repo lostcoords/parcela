@@ -21,6 +21,30 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Checkout spacing and Tailnet sharing on 2026-12-28
+
+- **B1, B3.** The expanded checkout aligns Services, service names, hooks,
+  and disclosure labels. The paired preview fit seven widths from 320 to
+  1366 pixels. Dashboard fixtures passed in Chromium on macOS and in
+  Chromium and Brave on Linux. They verified the until-stopped review
+  and the link shown for a verified short address.
+- **B5, N2, N5, N8.** Standard and native forwarding checks passed on
+  macOS and Linux. Linux private checks passed 614 library tests and the
+  status schema check. The browser approval gate and isolated embedded
+  transport edge check passed. The private tests covered a share beyond
+  one hour and a redirect tied to the original publication. The isolated
+  Linux LAN check passed TLS, discovery, conflict and withdrawal.
+- **N8, N11, partial.** Tower installed `e2bbd0708188`. Its running services
+  matched the built executable, and the CA and existing browser approvals
+  matched the preflight. The Mac received the expected JavaScript and CSS
+  over verified HTTPS. Wariwari returned HTTP 200 at `/` and `/up` with
+  zero shares.
+- **E · Sharing, open.** Tower uses Tailscale Services. An operator-zone
+  redirect still needs DNS and a matching certificate on the tailnet.
+  Live publishing, the disposable archive install, and the device and
+  LAN guest checks were not exercised. Tower lacked the guest emulator
+  and the signed guest inputs.
+
 ## Checkout card and disclosure motion on 2026-12-28
 
 - **B1, B3.** The checkout title, details and actions share one surface.
