@@ -9,8 +9,21 @@
   const autoOpen = 'parcela:auto-open';
   const pauseCookie = '__Host-parcela-paused';
   const opening = 'parcela:opening';
+  const sshTarget = byId('ssh-target');
+  const pairCommand = byId('pair-command');
+  const devicesCommand = byId('devices-command');
   let keys;
   byId('host').textContent = location.host;
+
+  sshTarget.addEventListener('input', () => {
+    const target = sshTarget.value.trim();
+    // Treat this as one destination, never as flags or shell syntax.
+    const valid = /^(?:[a-z0-9_][a-z0-9_.-]*@)?[a-z0-9_][a-z0-9_.:-]*$/i.test(target);
+    sshTarget.setAttribute('aria-invalid', String(target.length > 0 && !valid));
+    pairCommand.textContent = valid ? 'ssh -t ' + target + ' parcela ui --pair' : '';
+    pairCommand.hidden = !valid;
+    devicesCommand.textContent = valid ? 'ssh ' + target + ' parcela ui --devices' : 'parcela ui --devices';
+  });
 
   function show(message, { pair = false, login = false, code = '' } = {}) {
     byId('connection').textContent = message;
@@ -99,8 +112,12 @@
         { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
       try {
         await browserKeys(pair);
-      } catch {
-        storageUnavailable();
+      } catch (error) {
+        if (error.name === 'DataCloneError') {
+          show('This browser could not save the private pairing key. Use a browser that supports saving private keys.');
+        } else {
+          storageUnavailable();
+        }
         return;
       }
       keys = pair;
@@ -152,11 +169,13 @@
     } catch (error) {
       if (tab.signal.aborted) return;
       if (step === 'register') {
-        show('Pairing did not finish. Run the command again and retry.', { pair: true });
+        show(error === denied
+          ? 'Pairing was refused. Open a fresh invitation in your terminal. If this device already has an approval, see the steps below.'
+          : 'Pairing could not reach the dashboard. Check Tailscale and your terminal, then retry.', { pair: true });
       } else if (until && error === denied) {
         setTimeout(() => verify('login', until), 2500);
       } else {
-        show('Sign-in did not finish. Check your private connection or pair this browser again.',
+        show('Sign-in did not finish. Check Tailscale or use the pairing recovery steps below.',
           { login: true, pair: true });
       }
     }
@@ -180,7 +199,7 @@
       const interrupted = sessionStorage.getItem(opening);
       sessionStorage.removeItem(opening);
       if (!keys) {
-        show('Pair this browser once. Then open your private dashboard from a bookmark.', { pair: true });
+        show('This profile has no saved pairing. If you used this dashboard before, open it in your original browser profile.', { pair: true });
         return;
       }
       if (showIfPaused()) return;

@@ -609,18 +609,33 @@
     const url = code(href);
     const link = appLink(href, key, 'Open', url);
     url.id = 'local-' + endpoint.hostname;
-    const copy = button('Copy URL', async event => {
-      if (!event.currentTarget.isConnected) return;
-      try {
-        await navigator.clipboard.writeText(href);
-        if (!session.signal.aborted) notify('Local URL copied');
-      } catch {
-        if (!session.signal.aborted) notify('Could not copy. Select the URL and copy it manually.');
-      }
-    }, { key: 'copy-' + endpoint.hostname });
+    const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + endpoint.hostname);
     link.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
     return div('local-url', link, copy);
+  }
+
+  function copyButton(label, value, message, key) {
+    return button(label, async event => {
+      if (!event.currentTarget.isConnected) return;
+      try {
+        await navigator.clipboard.writeText(value);
+        if (!session.signal.aborted) notify(message);
+      } catch {
+        if (!session.signal.aborted) notify('Could not copy. Select the text and copy it manually.');
+      }
+    }, { key });
+  }
+
+  function terminalStart(ws) {
+    if (!ws.path.startsWith('/') || /[\x00-\x1f\x7f]/.test(ws.path)) {
+      return note('On the host, enter this checkout with your project tools active and run parcela up.');
+    }
+    const command = "cd '" + ws.path.replaceAll("'", "'\\''") + "' && parcela up";
+    return div('terminal',
+      note('To use your terminal’s project tools, run this on the host after reviewing the start plan.'),
+      element('pre', 'command', command),
+      copyButton('Copy start command', command, 'Start command copied', 'copy-start-' + ws.workspace));
   }
 
   function checkoutType(ws) {
@@ -868,8 +883,8 @@
     if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
     const local = endpoints(ws);
     const entries = serviceEntries(ws, local);
-    if (!ws.run && canStart(ws) && !entries.length) {
-      body.append(note('This checkout has not run yet. Choose Commands & data to review its services.'));
+    if (!ws.run && canStart(ws)) {
+      body.append(note('This checkout has not run yet. Choose Start to review its commands and data.'), terminalStart(ws));
     }
     if (entries.length) {
       body.append(element('h3', 'service-label', !ws.active && !retirementPending(ws) ? 'Last run' : 'Services',
@@ -1080,6 +1095,14 @@
     if (!ep) return row;
 
     const [share] = grantsFor(ws, ep);
+    const controls = shareButton(ws, ep);
+    // Keep the action next to Host only on paired devices. Put policy
+    // notices and management for an existing grant in Connection details.
+    const offerShare = privateDevice && indexed && !share && controls?.querySelector('button');
+    if (offerShare) {
+      controls.classList.add('port-sharing');
+      row.append(controls);
+    }
     const connection = more('route-' + ep.hostname, 'Connection details');
     const info = indexed ? div('route-info') : row;
     if (indexed) {
@@ -1098,8 +1121,7 @@
         sharedApp(ws, share, true) || code(clean(share.url)));
       info.append(shared);
     }
-    const controls = shareButton(ws, ep);
-    if (controls) info.append(controls);
+    if (controls && !offerShare) info.append(controls);
 
     connection.append(fields({
       Owner: clean(ws.account) + ' · ' + clean(ws.path),
@@ -1759,7 +1781,7 @@
 
   // Fence reads started before a write, including those still in flight when
   // the request completes. The server checks the observed run or plan again.
-  async function save(path, body, success) {
+  async function save(path, body, success, afterSave) {
     if (saving || !state) return;
     saving = true;
     if (path === '/logout' && privateDevice) pauseFailed = !pauseAutomaticSignIn();
@@ -1808,7 +1830,19 @@
     } else {
       await refresh();
     }
-    if (done && path.endsWith('/worktree')) showCheckout(result?.workspace);
+    if (done) {
+      if (path.endsWith('/worktree')) showCheckout(result?.workspace);
+      afterSave?.(result);
+    }
+  }
+
+  function showShare(ws, params, result) {
+    const grant = result?.shares?.find(share => share.run === params.run &&
+      share.service === params.service && share.audience === params.audience);
+    const current = state?.workspaces.find(item => item.workspace === ws.workspace && item.run === params.run);
+    if (grant && current && currentGrants(current).some(share => share.id === grant.id)) {
+      navigate('access', null, grant.id);
+    }
   }
 
   function showCheckout(id) {
@@ -1902,7 +1936,7 @@
       if (review.environment?.terminal_path) {
         panel.append(note('The default PATH comes from the last terminal start in this checkout.'));
       } else if (action === 'up' && !review.environment.set.includes('PATH')) {
-        panel.append(note('This checkout uses the default system PATH. To use your terminal tools, start it with parcela up in its directory.'));
+        panel.append(note('A dashboard start uses the default system PATH.'), terminalStart(ws));
       }
       if (review.environment && (review.environment.set.length || review.environment.unset.length)) {
         const names = list => list.map(clean).join(', ') || 'None';
@@ -1911,8 +1945,9 @@
         }), note('These settings override project and service variables for every command. Values stay private.'));
       }
       if (!review.approval) throw new Error('Review the current state and try again.');
+      const afterSave = action === 'share' ? result => showShare(ws, params, result) : undefined;
       pending.replaceWith(button(label, () => save(workspacePath(ws, action),
-        { approval: review.approval }, success), options));
+        { approval: review.approval }, success, afterSave), options));
     } catch (error) {
       if (view !== modal || !state) return;
       pending.remove();

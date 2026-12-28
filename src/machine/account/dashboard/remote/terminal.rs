@@ -32,7 +32,7 @@ enum Prompt {
 pub(in crate::machine) async fn pair() -> Result<()> {
     ensure!(
         std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
-        "pairing requires an interactive terminal on this host"
+        "Pairing needs an interactive terminal. If you connect over SSH, use ssh -t with your server’s SSH destination."
     );
     policy::require_installed_executable()?;
     let account = ipc::account()?;
@@ -61,12 +61,15 @@ pub(in crate::machine) async fn pair() -> Result<()> {
     let account = safe(&account);
     let url = view.accent(&format!("https://{host}/"));
     eprintln!(
-        "\n{}\n{}\n\n{url}\n\n1. Open this address in your usual Brave window. Check the hostname.\n2. Choose Pair this browser.\n3. Compare the code and identity before approving.\n\nApprove only a profile you trust. Anyone using it can manage your projects.\n\nKeep this terminal open. This invitation expires in five minutes.",
+        "\n{}\n{}\n\n{url}\n\n1. Open this exact address in the browser you want to approve.\n2. Choose Pair this browser.\n3. Compare the code and identity before approving.\n\nApprove only a profile you trust. Anyone using it can manage your projects.\n\nKeep this terminal open. This invitation expires in five minutes.",
         view.title("Pair a browser"),
         view.fields(&[("Account", account.clone()), ("Tailnet", safe(&tailnet))])
     );
     let Prompt::Compare { node, user, code } =
-        timeout(Duration::from_secs(301), ipc::read(&mut stream)).await??
+        timeout(Duration::from_secs(301), ipc::read(&mut stream))
+            .await
+            .context("No comparison arrived. Check the browser’s pairing message and start a fresh invitation.")?
+            .context("Pairing ended before the comparison. Check the browser and run parcela ui --devices if this device was already approved.")?
     else {
         bail!("pairing expired or cancelled")
     };

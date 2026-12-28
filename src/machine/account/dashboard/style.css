@@ -100,7 +100,8 @@ main#gate p { text-wrap: balance }
   display: grid; gap: 14px; text-align: left; padding: clamp(14px, 4vw, 20px); color: var(--detail);
   background: var(--background); border: 1px solid var(--line); border-radius: 14px;
 }
-#pairing > code { background: var(--accent); color: var(--foreground); padding: max(10px, var(--lc-focus-clearance)); border-radius: 7px; user-select: all; white-space: pre; overflow: auto }
+#pairing code { user-select: all }
+#pairing > code { background: var(--accent); color: var(--foreground); padding: max(10px, var(--lc-focus-clearance)); border-radius: 7px; white-space: pre; overflow: auto }
 #pairing button, #login { min-height: 42px; font-size: 14px }
 #connection { color: var(--muted-foreground) }
 .sign-in { margin-top: 15px }
@@ -297,6 +298,7 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
 .service-entry .actions .icon-only { padding: 0; width: 32px; color: var(--muted-foreground) }
 .service-entry .port { grid-column: 5; grid-row: 1 }
 .port code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.service-entry .port-sharing { grid-column: 4 / -1; grid-row: 2; padding-inline: 12px }
 .port .url { width: 100%; gap: 3px; min-height: 32px; font-size: 13px }
 .service-entry details { display: contents }
 .service-entry details > summary {
@@ -321,6 +323,7 @@ kbd { display: grid; place-items: center; border-radius: 5px; border: 1px solid 
   .service-entry .service-name { grid-area: 3 / 1; flex-direction: row; gap: 8px }
   .service-entry .process-state { grid-area: 4 / 1 / auto / -1 }
   .service-entry .port { grid-area: 3 / 2 / auto / -1; display: flex; align-items: center; gap: 8px }
+  .service-entry .port-sharing { grid-area: 5 / 1 / auto / -1; padding-inline: 5px }
   .port > code { flex: none }
   .port .url { width: auto }
 

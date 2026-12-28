@@ -1,6 +1,10 @@
 # Get started
 
-Run `parcela --version` on the machine with your checkout. These steps require the administrator-installed build.
+Already paired? Open your dashboard bookmark in that browser profile. In **Projects**, select your checkout to see its status, read logs or restart a service.
+
+To develop a separate change, select **New workspace** for jj or **New worktree** for Git. Review the source revision and folder, then create the stopped checkout. Select **Start** to review its commands and data. If your tools come from your terminal, use the start command shown for the new folder on the host.
+
+[Pair another browser or recover your bookmark](/docs/shared-machines#pair-a-browser-over-ssh). For terminal options, use [the CLI reference](/docs/cli).
 
 ## Install it by hand
 
@@ -32,7 +36,7 @@ Inspect an existing manifest with parcela init. Otherwise propose
 parcela.yaml using the project's own commands. Bind each HTTP server
 to 127.0.0.1 on its own $PORT. Run one-off tasks with the project's own tools.
 List the names of any private inputs the owner needs to supply.
-With approval, start locally with parcela up and check parcela status --wait.
+With approval, start locally with parcela up and check its readiness result.
 
 Show the proposed changes first. Ask before running project commands.
 Report the exact URL, what you verified and how to stop this checkout.
@@ -50,10 +54,9 @@ Select the runtime you normally use in this terminal. Parcela remembers this che
 
 ```sh
 parcela up
-parcela status --wait
 ```
 
-When your shell prompt reappears, you can close the terminal. Your app keeps running. Copy the exact address from the output. A typical address looks like `https://shop-k4h7nv2q5z.localhost:1443`.
+Parcela waits for readiness and prints the local HTTPS addresses. When your shell prompt reappears, you can close the terminal. Your app keeps running. Copy the exact address from the output. A typical address looks like `https://shop-k4h7nv2q5z.localhost:1443`.
 
 ## Open the HTTPS address
 

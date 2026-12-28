@@ -210,7 +210,9 @@ async function respond(route) {
       approvals.set(approval, { ...data.command, workspace: ws.workspace });
       const { action: intent, params } = data.command;
       const sharing = intent === 'visitor' ? { share: exampleShare, visitor: exampleVisitors.find(v => v.id === params.visitor), decision: params.decision } :
-        intent === 'share' ? { ...exampleShare, duration: 3600 } : intent === 'unshare' ? exampleShare : null;
+        intent === 'share' ? { ...exampleShare, duration: 3600, audience: params.audience,
+          url: params.audience === 'tailnet' ? ws.endpoints.find(ep => ep.service === params.service).tailnet_candidate : exampleShare.url }
+          : intent === 'unshare' ? exampleShare : null;
       if (intent === 'worktree') {
         if (params.create) assert(['signup', 'pr-42'].includes(params.create));
         assert.deepEqual(params, params.create ? { create: params.create } : { register: 'f'.repeat(64) });
@@ -240,6 +242,11 @@ async function respond(route) {
         reloading.committed = true;
       }
       writes.push([path, pending.params]);
+      if (action === 'share' && pending.params.audience === 'tailnet' && !stale) {
+        const ep = ws.endpoints.find(endpoint => endpoint.service === pending.params.service);
+        ws.shares = [{ ...exampleShare, ...pending.params, url: ep.tailnet_candidate, state: 'verifying' }];
+        return ok(ws);
+      }
     } else writes.push([path, data]);
     if (path === '/api/login') {
       assert.deepEqual(data, { ticket });
@@ -704,7 +711,7 @@ try {
   assert.deepEqual(await copied(), [web.url]);
   await page.evaluate(() => { window.denyCopy = true; });
   await copy.click();
-  await page.getByRole('status').filter({ hasText: /Select the URL and copy it manually/ }).waitFor();
+  await page.getByRole('status').filter({ hasText: /Select the text and copy it manually/ }).waitFor();
   assert.deepEqual(await copied(), [web.url]);
   await page.evaluate(() => { window.denyCopy = false; });
   await page.setViewportSize({ width: 1366, height: 900 });
@@ -1414,6 +1421,13 @@ try {
   assert.equal(await env('billing').count(), 0);
   await env('signup').getByText(/has not run yet/).waitFor();
   assert(await env('signup').locator('h2').evaluate(title => document.activeElement === title));
+  const startCommand = "cd '/tmp/project-signup' && parcela up";
+  await env('signup').getByText(startCommand, { exact: true }).waitFor();
+  const beforeStartCopy = await copied();
+  await click('Copy start command', env('signup'));
+  assert.deepEqual(await copied(), [...beforeStartCopy, startCommand]);
+  assert.equal(await by('Start', env('signup')).count(), 1);
+  await noOverflow();
   workspaces.pop();
   await click('Refresh');
   await env('signup').waitFor({ state: 'detached' });
@@ -1947,6 +1961,19 @@ try {
   await nav('Services');
   await env('storefront').getByText('Host only').waitFor();
   assert.equal(await page.locator('.service a[href*=".localhost"]').count(), 0);
+  const pairedShareAction = env('storefront').locator('.port-sharing');
+  await by('Share on Tailscale', pairedShareAction).waitFor();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await noOverflow();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await click('Share on Tailscale', pairedShareAction);
+  await confirm('Share on Tailscale', manage + 'share', { run, service: 'web', audience: 'tailnet' });
+  await page.getByRole('heading', { name: 'Browser access', exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Open shared app', exact: true }).count(), 0);
+  workspaces[0].shares[0].state = 'published';
+  await click('Refresh');
+  await page.getByRole('link', { name: 'Open shared app', exact: true }).waitFor();
+  workspaces[0].shares = [];
   await nav('Projects');
   await env('storefront').getByText('Host only').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2081,6 +2108,7 @@ try {
   assets.set('/sign-in', { ...home, body: await readFile(join(source, 'device.html'), 'utf8') });
   assets.set('/device.js', { ...assets.get('/app.js'), body: await readFile(join(source, 'device.js'), 'utf8') });
   const proofs = [];
+  let invitationOpen = false;
   await context.route(origin + '/api/device/*', route => {
     const headers = route.request().headers();
     assert.equal(headers.origin, origin);
@@ -2088,6 +2116,7 @@ try {
     assert.equal(headers['x-csrf-token'], 'device');
     const step = new URL(route.request().url()).pathname.split('/').pop();
     proofs.push(step);
+    if (step === 'register' && !invitationOpen) return route.fulfill({ status: 401, json: { error: 'sign in again' } });
     if (step === 'prove') return route.fulfill({ json: { code: '123456' } });
     if (step === 'assert') {
       authenticated = true;
@@ -2106,7 +2135,25 @@ try {
   };
   await page.setViewportSize({ width: 1366, height: 900 });
   authenticated = false;
+  await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(origin + '/sign-in');
+  await page.getByText(/This profile has no saved pairing/).waitFor();
+  const destination = page.getByLabel('SSH destination');
+  await destination.fill('tower');
+  await page.getByText('ssh -t tower parcela ui --pair', { exact: true }).waitFor();
+  await destination.fill('-oProxyCommand=anything');
+  assert.equal(await destination.getAttribute('aria-invalid'), 'true');
+  assert(!await page.locator('#pair-command').isVisible());
+  await destination.fill('owner@tower.example');
+  await page.getByText('ssh -t owner@tower.example parcela ui --pair', { exact: true }).waitFor();
+  await page.locator('#pair').click();
+  await page.getByText(/Pairing was refused/).waitFor();
+  await page.getByText('Already paired this device?', { exact: true }).click();
+  await page.getByText('ssh owner@tower.example parcela ui --devices', { exact: true }).waitFor();
+  await noOverflow();
+  assert.deepEqual(proofs.splice(0), ['register']);
+  invitationOpen = true;
+  await page.setViewportSize({ width: 1366, height: 900 });
   await page.locator('#pair').click();
   await signedIn(page);
   assert.deepEqual(proofs.splice(0), ['register', 'prove', 'login', 'assert']);

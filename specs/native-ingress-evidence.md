@@ -21,6 +21,29 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Dashboard onboarding on 2026-12-28
+
+- **B1, B3, B9.** Headless Chromium and Brave ran the intercepted Dashboard
+  fixture. At 320 CSS pixels the private sign-in page kept pairing instructions
+  and a refused invitation usable, and Services showed the Tailnet action.
+  The fixture exercised copying the new checkout's start command and opening
+  Browser access for the exact share. The app link appeared only after the
+  simulated publication. The documentation suite passed 24 tests.
+- **B5, N2, N5.** `scripts/check` passed on macOS and Linux x86-64.
+  `scripts/check-native` passed on macOS, including the 100-cycle check,
+  27 HTTP cases, withdrawal and revocation. The Linux x86-64 private
+  build passed `scripts/check-native --private` with 608 library tests
+  and the status schema check. The macOS `transport/tsnet/check --archive`
+  passed offline linkage and the two Rust archive tests.
+- **N12, partial.** The Linux `auth/browser/check --browser` passed the
+  network-isolated browser proof suite. The Linux synthetic edge suite
+  passed `transport/tsnet/check --edge` after pruning unused transport
+  lockfile entries. Tower reported a healthy private dashboard and one
+  active approval on the installed version. The live
+  browser profile, phone pairing and installed private-access guests were
+  not exercised with this candidate. The available Tower test host lacked
+  QEMU and the signed guest bootstrap for the installed checks.
+
 ## Dashboard controls on 2026-12-28
 
 Apple silicon, native.9, protocol 12. The dashboard moved from

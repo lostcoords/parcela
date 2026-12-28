@@ -1,5 +1,7 @@
 # Use the dashboard
 
+Open your saved dashboard in the browser profile you usually use. From **Projects**, select a checkout to read logs or control its services. For a [new device or a lost private bookmark](#use-a-different-computer), use the SSH instructions below.
+
 Run `parcela ui` on the computer running your app. For a local browser, choose `l` if prompted and open the one-use link on that computer. It signs you in as the account that requested it. Keep the link private.
 
 A one-use `.localhost` link works only on the server. To sign in from your Mac, [use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
@@ -41,7 +43,7 @@ To register a checkout without running its commands, use `parcela init --inputs`
 
 For a project already in **Projects**, choose **New worktree** for Git or **New workspace** for jj. Check the source path, the commit and the folder Parcela will create. Your pending edits stay in the original folder. You can also [register a checkout that already exists](/docs/worktrees#find-a-sibling).
 
-New checkouts stay stopped. Each has its own private inputs. Review the required variables before the first start.
+New checkouts stay stopped. Open **Start** to review the first run. If you use tools from your terminal, copy the start command for the new folder and run it on the host with those tools active. Each checkout has its own private inputs.
 
 ## Check what Start will run
 
@@ -69,7 +71,7 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 ## Share a service
 
-On a running service, choose **Share on LAN** or **Share on Tailscale** if your administrator enabled it. Check the address, audience and duration. [Approve the visitor](/docs/sharing) under **Manage access**. **End sharing** closes that address and leaves the app running on the host.
+On a running service, choose **Share on LAN** or **Share on Tailscale** if your administrator enabled it. Review the address, audience and duration. The dashboard opens **Browser access** for the new share. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) in **Browser access**. **End sharing** closes that address and leaves the app running on the host.
 
 ## Stop or retire
 
@@ -79,7 +81,7 @@ For a stopped checkout, **Remove checkout** opens a review. **Remove from Parcel
 
 ## Use a different computer
 
-The [private dashboard pilot](/docs/shared-machines#pair-a-browser-over-ssh) uses the installation's embedded Tailscale device. Run `ssh -t HOST parcela ui --pair` with your server's SSH name. Open the address on your Mac. Compare the code before approving. Use the bookmark in the same browser profile on that Mac for later visits.
+Keep using your bookmark in the paired browser profile. If you lose it, run `ssh HOST parcela ui` with the name you use for SSH. For a new profile or device, [pair it once over SSH](/docs/shared-machines#pair-a-browser-over-ssh).
 
 Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
 

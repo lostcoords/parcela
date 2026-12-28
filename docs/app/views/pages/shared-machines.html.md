@@ -47,8 +47,8 @@ The administrator [enrolls the Linux server](https://github.com/lostcoords/parce
 
 **Use a profile you control.** Anyone who can use that unlocked profile can manage your projects. A different browser, profile or private window on the same Mac won’t inherit your approval.
 
-1. On the Mac, run `ssh -t HOST parcela ui --pair`. Replace `HOST` with the SSH name you use for the server. Keep the terminal open.
-2. Open the printed HTTPS address in a regular Brave window. Check the hostname. Choose **Pair this browser**.
+1. Open the private dashboard address in the browser you want to pair. Enter the name you already use for SSH, such as `tower`, and run the displayed command in your terminal. If you need the dashboard address first, run `ssh tower parcela ui` with your own SSH destination.
+2. Keep the terminal open. Compare its HTTPS address with the address in the browser and choose **Pair this browser**.
 3. Check the account, device and network identity in the terminal. Compare the code in Brave with the one in the terminal. If they match, type the code in the terminal and press Enter. To cancel, press Enter without a code. The invitation expires after five minutes.
 4. Bookmark the dashboard and close SSH. To find the address again, run `ssh HOST parcela ui`.
 
@@ -56,7 +56,7 @@ The administrator [enrolls the Linux server](https://github.com/lostcoords/parce
 
 The dashboard checks the browser and device again when a session expires. **Sign out** stops automatic sign-in. Choose **Open dashboard** to return. To end permission permanently, revoke the approval below.
 
-If you clear site data, switch profiles or replace the Mac, revoke the old approval before pairing again. To open an app on the Mac, request [separate access](/docs/sharing). **Host only** links open on the server.
+If site data was cleared or you are replacing the profile on the same device, run `parcela ui --devices` on the server. Verify the exact device, revoke its old approval, then pair again. A second device can be paired independently. To open an app on the Mac, request [separate access](/docs/sharing). **Host only** links open on the server.
 
 ## Remove a device
 

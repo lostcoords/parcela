@@ -8,16 +8,11 @@ Private sharing is optional in the Linux pilot. Check `parcela doctor` for the n
 
 ## Check the app first
 
-```sh
-parcela up
-parcela --json status --wait
-```
-
 A development server can expose source code or let a visitor change data. Use disposable inputs and only approve people you trust with the app's normal actions.
 
-In the [dashboard](/docs/dashboard), open **Projects** and select a name. Check the checkout path and find the service you want to share. If your account has permission, choose **Share on LAN** or **Share on Tailscale**. Review the address before confirming.
+In the [dashboard](/docs/dashboard), open **Projects** and select a checkout. Find the ready service you want to share and choose **Share on LAN** or **Share on Tailscale**. Review the address before confirming. After confirmation, **Browser access** shows publication status and visitor requests. Once a tailnet share is published, use **Open shared app** to start a request from your own browser.
 
-To use the terminal instead, find the service name in `endpoints`. The examples use `web`. Run one sharing command for the network you intend to use.
+From the terminal, run `parcela up` if needed. Use `parcela status` to find the service name. The examples use `web`. Run one sharing command for the network you intend to use.
 
 ## Share on the LAN
 
