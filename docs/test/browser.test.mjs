@@ -40,20 +40,10 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
       const heading = page.locator('.hero-heading');
       if (await heading.count()) {
         const lines = await heading.evaluate(el => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight));
-        assert.ok(lines < 2.1, `Hero wraps at ${width}px`);
-        const commands = await page.locator('.version-command').all();
-        assert.equal(commands.length, 2);
-        for (const sample of await page.locator('.demo-address, .demo-branch, .terminal:visible .line, .bento article, .service-sample:visible, .snapshot-sample, .branch-preview:visible, .checkout-command').all()) {
+        assert.ok(lines < 3.1, `Hero wraps at ${width}px`);
+        for (const sample of await page.locator('.project-window:visible, .branch-preview:visible, .hero a:visible').all()) {
           assert.ok(await sample.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
             `Example clipped at ${width}px in ${await sample.getAttribute('class')}`);
-        }
-        for (const command of commands) {
-          assert.ok(await command.evaluate(el => {
-            const text = el.querySelector('code');
-            const button = el.querySelector('button').getBoundingClientRect();
-            return text.scrollWidth <= text.clientWidth && text.getBoundingClientRect().right <= button.left &&
-              button.right <= el.getBoundingClientRect().right;
-          }), `Version command overlaps or clips at ${width}px`);
         }
       }
       for (const figure of await page.locator('figure.mermaid').all()) {
@@ -81,6 +71,8 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
     await page.waitForFunction(value =>
       getComputedStyle(document.querySelector('[data-slot=app-header-glass]')).opacity === value, opacity);
   }
+  assert.ok(await page.locator('.hero-harness[data-state="current"]').getByText('Codex').isVisible());
+  assert.equal(await page.getByRole('button', { name: 'Pause agent rotation' }).count(), 0);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const width of [1360, 320]) {
     await page.setViewportSize({ width, height: 850 });
@@ -99,29 +91,13 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   }
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const command = page.locator('.hero .version-command');
-  await command.getByRole('button', { name: 'Copy version command' }).press('Enter');
-  await page.waitForFunction(() => window.copied && window.copied === window.copyEvent);
-  assert.equal(await page.evaluate(() => window.copied), 'parcela --version');
-  assert.equal(await page.evaluate(() => window.copied), await command.locator('code').textContent());
-  const terminal = page.getByRole('tablist', { name: 'Compare startup commands' });
-  const results = page.locator('.terminal:visible .result');
-  await terminal.getByRole('tab', { name: 'With Parcela', exact: true }).press('ArrowLeft');
-  assert.equal(await results.filter({ hasText: 'Port 3000 is already in use' }).count(), 2);
-  await terminal.getByRole('tab', { name: 'Without Parcela' }).press('ArrowRight');
-  assert.equal(await results.filter({ hasText: '.localhost:1443' }).count(), 3);
-
   const worktree = page.getByRole('tablist', { name: 'Example worktree' });
-  await worktree.getByRole('tab', { name: 'main' }).press('ArrowRight');
-  await page.locator('.branch-preview:visible').getByText('gallery-shop-p3v6wc4m7h.localhost:1443/prints', { exact: true }).waitFor();
-  await page.getByText('api-gallery-shop-b5w3mg36n4.localhost:1443', { exact: true }).waitFor();
-  await page.getByRole('tab', { name: 'Logs', exact: true }).click();
-  await page.getByText('Redis connection refused', { exact: false }).waitFor();
+  await worktree.getByRole('tab', { name: 'main', exact: true }).press('ArrowRight');
+  await page.locator('.branch-preview:visible').getByText('gallery-shop-p3v6wc4m7h.localhost:1443', { exact: true }).waitFor();
+  await page.locator('.branch-preview:visible').getByText('api-gallery-shop-b5w3mg36n4.localhost:1443', { exact: true }).waitFor();
   await checkWidths();
-  await page.getByRole('tab', { name: 'Status', exact: true }).click();
-  await page.getByText('Failed', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Copy worktree command' }).click();
-  await page.waitForFunction(() => window.copied === 'parcela create review');
+  await page.getByRole('button', { name: 'Copy parcela create review' }).click();
+  await page.waitForFunction(() => window.copied === 'parcela create review' && window.copyEvent === window.copied);
   const question = page.locator('.questions details').filter({ hasText: 'Can I use my existing server?' });
   await question.locator('summary').press('Enter');
   assert.ok(await question.locator('p').isVisible());
@@ -160,7 +136,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   });
 
   await page.goto('https://parcela.run/');
-  const setup = page.getByRole('button', { name: 'Copy agent prompt' });
+  const setup = page.getByRole('button', { name: 'Copy setup prompt' });
   await setup.click();
   await page.waitForFunction(() => window.copied?.includes('PARCELA_DATA_DIR'));
   const copied = await page.evaluate(() => window.copied);
@@ -171,13 +147,33 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await setup.click();
   await page.waitForURL('**/docs/getting-started#install-it-with-your-agent');
   assert.ok(await page.locator('#install-it-with-your-agent').isVisible());
-  assert.equal((await page.locator('pre').first().textContent()).trim(), copied.trim());
+  assert.equal((await page.locator('pre').filter({ hasText: 'Set up Parcela for this repository' }).first().textContent()).trim(), copied.trim());
   assert.deepEqual(errors, []);
 
   await page.goto('https://parcela.run/docs/architecture');
   await checkWidths();
   await page.goto('https://parcela.run/docs/sharing');
   await checkWidths();
+  assert.deepEqual(errors, []);
+
+  const motionPage = await browser.newPage({ reducedMotion: 'no-preference', viewport: { width: 1360, height: 850 } });
+  motionPage.setDefaultTimeout(5000);
+  motionPage.on('pageerror', error => errors.push(error.message));
+  await motionPage.route('**/*', serveBuild);
+  await motionPage.goto('https://parcela.run/');
+  const terrain = motionPage.locator('[data-home-motion-target="blocks"]');
+  await motionPage.waitForFunction(() => document.documentElement.classList.contains('lenis'));
+  await motionPage.mouse.move(700, 450);
+  await motionPage.mouse.wheel(0, 340);
+  await motionPage.waitForFunction(() => scrollY > 200);
+  assert.ok(await terrain.evaluate(el => parseFloat(el.style.getPropertyValue('--drift')) > 0));
+  await motionPage.mouse.wheel(0, 500);
+  await motionPage.keyboard.press('End');
+  await motionPage.waitForFunction(() => Math.abs(scrollY - (document.documentElement.scrollHeight - innerHeight)) < 2);
+  await motionPage.emulateMedia({ reducedMotion: 'reduce' });
+  const movingPanel = terrain.locator('.parcel span').first();
+  assert.equal(await movingPanel.evaluate(el => getComputedStyle(el).translate), 'none');
+  await motionPage.close();
   assert.deepEqual(errors, []);
 
   const phone = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 320, height: 568 } });
@@ -190,26 +186,67 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   assert.ok(await search.evaluate(el => el === document.activeElement));
   await phone.keyboard.press('Enter');
   const panel = phone.getByRole('dialog', { name: 'Search documentation' });
-  await panel.getByText('Search could not load. Type to retry.').waitFor();
+  await panel.getByText("Search couldn't load. Type to try again.").waitFor();
   const field = panel.getByRole('searchbox');
   assert.ok(await field.evaluate(el => el === document.activeElement &&
     getComputedStyle(el.parentElement).outlineStyle !== 'none'));
-  assert.equal(await panel.getByRole('link', { name: /Browse documentation/ }).getAttribute('href'), '/docs');
+  assert.equal(await panel.getByRole('link', { name: /Browse docs/ }).getAttribute('href'), '/docs');
   await field.fill('zzznomatch');
   await panel.getByRole('paragraph').filter({ hasText: 'No results' }).waitFor();
   await field.fill('shared machines');
   await panel.locator('a[href="/docs/shared-machines"]').first().waitFor();
-  assert.equal(await panel.getByText('Browse documentation').count(), 0);
+  assert.equal(await panel.getByText('Browse docs').count(), 0);
   await phone.keyboard.press('Escape'); // Clear the query, then close search.
   await phone.keyboard.press('Escape');
   await panel.waitFor({ state: 'hidden' });
   assert.ok(await search.evaluate(el => el === document.activeElement));
 
+  await phone.goto('https://parcela.run/docs');
+  const firstRun = phone.locator('.docs-index #start-an-app + ul a').first();
+  await firstRun.getByText('Run an existing project').click();
+  await phone.waitForURL('**/docs/getting-started');
+  const phoneOutline = phone.locator('.docs-sections');
+  await phoneOutline.locator('summary').click();
+  await phoneOutline.locator('a[href="#stop-the-app"]').click();
+  await phone.waitForURL('**/docs/getting-started#stop-the-app');
+  await phone.waitForFunction(() => {
+    const top = document.querySelector('#stop-the-app').getBoundingClientRect().top;
+    return top >= document.querySelector('.site-header').getBoundingClientRect().bottom && top < innerHeight;
+  });
+
+  const rotation = await browser.newPage({ viewport: { width: 320, height: 568 } });
+  await rotation.route('**/*', serveBuild);
+  await rotation.clock.install();
+  await rotation.goto('https://parcela.run/');
+  const pause = rotation.getByRole('button', { name: 'Pause agent rotation' });
+  const activeHarness = rotation.locator('.hero-harness[data-state="current"]');
+  await pause.waitFor();
+  const heroBefore = await rotation.locator('.hero-heading').boundingBox();
+  await rotation.clock.runFor(3000);
+  assert.match(await activeHarness.textContent(), /Claude Code/);
+  await pause.press('Enter');
+  await rotation.clock.runFor(3000);
+  assert.match(await activeHarness.textContent(), /Claude Code/);
+  assert.equal(await pause.getAttribute('aria-pressed'), 'true');
+  await pause.press('Enter');
+  for (const name of ['Cursor', 'Copilot', 'Gemini CLI', 'OpenCode', 'Codex']) {
+    await rotation.clock.runFor(2800);
+    assert.match(await activeHarness.textContent(), new RegExp(name));
+    const bounds = await activeHarness.boundingBox();
+    const control = await pause.boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= control.x, `${name} fits beside the pause control`);
+  }
+  assert.equal((await rotation.locator('.hero-heading').boundingBox()).height, heroBefore.height);
+  await rotation.close();
+
   const plain = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 320, height: 720 } });
   await plain.route('**/*', serveBuild);
   await plain.goto('https://parcela.run/');
-  assert.ok(await plain.getByRole('link', { name: 'Install with your agent' }).isVisible());
-  assert.equal(await plain.locator('.agent-install button:visible, .version-command button:visible').count(), 0);
-  assert.equal(await plain.locator('.hero .version-command code').textContent(), 'parcela --version');
-  assert.ok(await plain.locator('.hero .agent[data-state=current]').isVisible());
+  assert.ok(await plain.getByRole('link', { name: 'Set up with a coding agent' }).isVisible());
+  assert.equal(await plain.locator('.agent-install button:visible').count(), 0);
+  assert.match(await plain.locator('.hero-harness[data-state="current"]').textContent(), /Codex/);
+  assert.ok(await plain.getByRole('link', { name: 'Get started', exact: true }).first().isVisible());
+  const landscape = plain.locator('footer .footer-landscape img');
+  await landscape.scrollIntoViewIfNeeded();
+  assert.ok(await landscape.evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
 });

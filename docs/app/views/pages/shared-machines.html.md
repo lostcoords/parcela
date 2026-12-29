@@ -43,9 +43,9 @@ After a reboot, the user service can answer requests without a desktop login. Ap
 
 Use your usual Brave window on your Mac. Pair it once, then open the bookmark in that same profile. You can close SSH, quit Brave or restart the server without pairing again.
 
-The administrator [enrolls the Linux server](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables the private dashboard and startup at boot for your login. The Mac needs Tailscale and permission to reach the server’s Parcela device over HTTPS. You don’t need to install Parcela on the Mac.
+The administrator [enrolls the Linux server](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) and enables the private dashboard and startup at boot for your login. The Mac needs Tailscale and permission to reach the server's Parcela device over HTTPS. You don't need to install Parcela on the Mac.
 
-**Use a profile you control.** Anyone who can use that unlocked profile can manage your projects. A different browser, profile or private window on the same Mac won’t inherit your approval.
+**Use a profile you control.** Anyone who can use that unlocked profile can manage your projects. A different browser, profile or private window on the same Mac won't inherit your approval.
 
 1. Run `ssh -t tower parcela ui --pair` in your owner terminal, using the SSH destination for your server.
 2. Keep the terminal open and open its one-use link in the browser you want to pair. On another device, you can open the dashboard address and enter the terminal's eight-letter code. The dash is optional. Keep the link and code private. The invitation expires after five minutes. If the short code stops accepting retries, use the one-use link or start a fresh invitation.

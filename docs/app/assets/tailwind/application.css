@@ -22,29 +22,27 @@
   --font-mono: "Parcela Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 }
 
-:root,
-html[data-theme="dark"] {
-  color-scheme: dark;
-  --parcela-ink: #122635;
-  --parcela-brand: #64e7c1;
-  --background: #0c1219;
-  --foreground: #edf5fa;
-  --card: color-mix(in oklab, var(--parcela-ink) 24%, oklch(21% 0 0));
-  --card-foreground: var(--foreground);
-  --popover: var(--card);
-  --popover-foreground: var(--foreground);
-  --primary: var(--parcela-brand);
-  --primary-foreground: var(--background);
-  --secondary: var(--card);
-  --secondary-foreground: var(--foreground);
-  --muted: color-mix(in oklab, var(--parcela-ink) 26%, oklch(23% 0 0));
-  --muted-foreground: color-mix(in oklab, var(--foreground) 76%, var(--background));
-  --accent: color-mix(in oklab, var(--parcela-ink) 28%, oklch(25% 0 0));
-  --accent-foreground: var(--foreground);
-  --destructive: #ff8a8d;
-  --border: color-mix(in oklab, var(--foreground) 14%, transparent);
-  --input: var(--border);
-  --lc-nav-indicator: color-mix(in oklab, var(--primary) 14%, var(--background));
-  --ring: var(--parcela-brand);
-  --radius: 1rem;
+:root {
+  color-scheme: light;
+  --parcela-brand: #ed5321;
+  --parcela-brand-ink: #ab3414;
+  --parcela-brand-tint: #fff1ea;
+  --background: #fff;
+  --foreground: #21211f;
+  --card: var(--background);
+  --popover: var(--background);
+  --primary: #b63715;
+  --primary-foreground: #fff;
+  --secondary: #f7f6f4;
+  --muted: #f7f6f4;
+  --muted-foreground: #625d58;
+  --subtle-foreground: #6e6862;
+  --accent: var(--parcela-brand-tint);
+  --accent-foreground: var(--parcela-brand-ink);
+  --destructive: #ab291c;
+  --border: #e7e3df;
+  --input: #d4cdc7;
+  --lc-nav-indicator: var(--parcela-brand-tint);
+  --ring: var(--parcela-brand-ink);
+  --radius: 0.75rem;
 }

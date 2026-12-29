@@ -24,16 +24,12 @@ class StructuredDataTest < ActionDispatch::IntegrationTest
     assert_equal publisher.fetch("@id"), website.fetch("publisher").fetch("@id")
     assert_equal publisher.fetch("@id"), app.fetch("publisher").fetch("@id")
     assert_includes document.at_css("footer").text, publisher.fetch("name")
-    assert_includes document.at_css("main").text, "Parcela is an open-source CLI"
     assert_equal document.at_css('link[rel="canonical"]')["href"], app.fetch("url")
-    assert_equal "Linux pilot guide", document.at_css('.cta a[href="/docs/installation"]').text
     links = document.css("a[href]").map { URI.join(app.fetch("url"), it["href"]).to_s }
     %w[installUrl downloadUrl license sameAs].each { assert_includes links, app.fetch(it) }
     %w[/about /contact /privacy].each { assert document.at_css("footer a[href='#{it}']") }
     assert_equal "/index.md", document.at_css('head link[rel="alternate"][type="text/markdown"]')["href"]
-    uses = document.css('main use[href^="#brand-"]')
-    assert_not_empty uses
-    uses.map { it["href"] }.uniq.each { assert_equal 1, document.css(it).size }
+    assert_match(%r{\Ahttps://parcela\.run/assets/logo-.*\.png\z}, app.fetch("image"))
   end
 
   test "each guide uses its canonical URL and the same software identity" do

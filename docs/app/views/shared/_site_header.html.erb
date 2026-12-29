@@ -1,17 +1,14 @@
-<% section = Docs::GROUPS.find { |group| group.pages.include?(@page) } %>
 <%= lc_app_header variant: :bar, transition_name: "site-header", class: "site-header" do |header| %>
   <%= header.start do %>
-    <a href="/" aria-label="Parcela home">
-      <%= image_tag "logo.png", alt: "", class: "size-7", width: 28, height: 28 %>
-      <span class="text-base font-extrabold">Parcela</span>
+    <a class="site-wordmark" href="/" aria-label="Parcela home">
+      <%= image_tag "logo.svg", alt: "", width: 23, height: 23 %>
+      <span>Parcela</span>
     </a>
   <% end %>
   <%= header.nav label: "Main", class: "max-lg:hidden" do |nav| %>
     <%= nav.link "Docs", "/docs", current: (:page if @page&.slug == "docs") %>
     <%= nav.link "Get started", "/docs/getting-started", current: (:page if @page&.slug == "getting-started") %>
-    <% Docs::GROUPS.slice(1, 2).each do |group| %>
-      <%= nav.link group.label, group.pages.first.path, current: (:page if group == section) %>
-    <% end %>
+    <%= nav.link "Worktrees", "/docs/worktrees", current: (:page if @page&.slug == "worktrees") %>
   <% end %>
   <%= header.actions do %>
     <%= lc_button_link_to "Docs", "/docs", variant: :ghost, size: :sm, class: "lg:hidden" %>

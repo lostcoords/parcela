@@ -54,11 +54,11 @@ class SiteTest < ActiveSupport::TestCase
     assert_includes Docs::GROUPS.find { it.label == "Guides" }.pages, Docs.find("shared-machines")
   end
 
-  test "each page has one heading, the mascot and no local paths" do
+  test "each page has one heading, the dashboard mark and no local paths" do
     Docs::PAGES.each do |page|
       document = Nokogiri::HTML5(html(page))
       assert_equal 1, document.css("h1").size, "#{page.slug} renders one h1"
-      assert document.at_css('link[rel=icon][href*="logo"]'), "#{page.slug} uses Fence Buddy"
+      assert document.at_css('link[rel=icon][type="image/svg+xml"][href*="logo"]'), "#{page.slug} uses the dashboard mark"
       assert_not html(page).include?(Dir.home), "#{page.slug} leaks no local path"
     end
   end
@@ -87,7 +87,7 @@ class SiteTest < ActiveSupport::TestCase
       assert_equal url, head.at_css("link[rel=canonical]")["href"]
       assert_equal [ url ], meta.("og:url")
       %w[og:title og:description twitter:card twitter:image].each { assert_equal 1, meta.(it).size, "#{page.slug} has #{it}" }
-      assert_equal [ "#0c1219" ], meta.("theme-color")
+      assert_equal [ "#ffffff" ], meta.("theme-color")
       assert_equal [ "https://parcela.run/og/#{page.slug}.png" ], meta.("og:image")
       assert_includes sitemap, "<loc>#{url}</loc>"
       meta.("description").first
@@ -115,27 +115,16 @@ class SiteTest < ActiveSupport::TestCase
     end
   end
 
-  test "the homepage points to the machine installation" do
+  test "the homepage introduces worktrees and links to the first run and installation" do
     page = Nokogiri::HTML5(html(Docs::HOME))
-    assert_equal HomeHelper::AGENT_NAMES, page.css(".hero .agent").map { it.text.squish }
-    assert_equal 1, page.css('.hero .agent[data-state="current"]').size
-    assert_includes page.at_css(".hero .demo figcaption").text, "two branches"
-    assert_equal ["parcela --version"] * 2, page.css(".version-command code").map(&:text)
-    assert page.at_css('.hero a[href="/docs/installation"]')
-    assert_equal %w[main gallery], page.css(".demo-branch code").map(&:text)
-    assert_equal %w[shop-k4h7nv2q5z.localhost:1443/prints gallery-shop-p3v6wc4m7h.localhost:1443/prints], page.css(".demo-address code").map(&:text)
-    assert_nil page.at_css("#setup")
-    assert_equal %w[worktrees sharing features faq install], page.css(".section-heading").map { it["id"] }
-    page.css(".section-heading").each do |heading|
-      assert heading.at_css(".pen-mark svg"), heading.text
-      assert_equal "##{heading["id"]}", heading.at_css("a")["href"]
-    end
-    assert_equal 3, page.css(".share .print-shop").size
-    assert_includes page.at_css(".share .local").text, "shop-k4h7nv2q5z.localhost:1443"
-    assert_equal [ "parcela share lan web", "parcela share tailnet web" ], page.css(".share .flag").map(&:text)
-    assert_equal 4, page.css(".bento article").size
-    assert_equal %w[shop-k4h7nv2q5z.localhost:1443/prints api-shop-j3wn64v5qz.localhost:1443 gallery-shop-p3v6wc4m7h.localhost:1443/prints api-gallery-shop-b5w3mg36n4.localhost:1443], page.css(".branch-preview code").map(&:text)
+    heading = page.at_css("h1")
+    assert_equal "Parallel Git worktrees for coding agents", heading.xpath("./text()").map(&:text).join.squish + " " + heading.at_css(".sr-only").text
+    assert_equal HomeHelper::AGENT_NAMES, heading.css(".hero-harness").map { it.text.squish.delete_prefix("for ") }
+    assert_equal 1, heading.css('.hero-harness[data-state="current"]').size
+    assert page.at_css('.hero a[href="/docs/getting-started"]')
+    assert page.at_css('.cta a[href="/docs/installation"]')
     assert_equal "parcela create review", page.at_css("#review-example").text
+    assert page.at_css('footer img[src*="parcela-terrain"][loading="lazy"][alt=""]')
   end
 
   test "search covers every searchable page" do

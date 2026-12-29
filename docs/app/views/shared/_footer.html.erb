@@ -1,31 +1,46 @@
 <% repository = ApplicationHelper::REPOSITORY %>
 <% columns = [
-  ["Docs", [["Get started", "/docs/getting-started"], ["Parallel worktrees", "/docs/worktrees"], ["Configuration", "/docs/configuration"], ["CLI guide", "/docs/cli"]]],
-  ["Help", [["FAQ", "/docs/faq"], ["Troubleshooting", "/docs/troubleshooting"], ["Frameworks and data", "/docs/frameworks"], ["Installation", "/docs/installation"]]],
-  ["Project", [["GitHub", repository, :github], ["Releases", "#{repository}/releases", :release], ["Changelog", "#{repository}/blob/main/CHANGELOG.md", :changelog], ["License", "#{repository}/blob/main/LICENSE"]]],
-  ["Parcela", [["About", "/about"], ["Report an issue", "#{repository}/issues"], ["Contact", "/contact"], ["Privacy", "/privacy"]]]
+  ["Start here", [["Get started", "/docs/getting-started"], ["Installation", "/docs/installation"], ["Use the dashboard", "/docs/dashboard"]]],
+  ["Docs", [["Worktrees", "/docs/worktrees"], ["Configuration", "/docs/configuration"], ["CLI reference", "/docs/cli"], ["Troubleshooting", "/docs/troubleshooting"]]],
+  ["Project", [["GitHub", repository], ["Releases", "#{repository}/releases"], ["Changelog", "#{repository}/blob/main/CHANGELOG.md"], ["License", "#{repository}/blob/main/LICENSE"]]]
 ] %>
-<% icons = {
-  release: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9-9-9Z M7.5 7.5h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
-  changelog: '<path d="M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
-  github: %(<path d="#{HomeHelper::GITHUB}" fill="currentColor"/>)
-} %>
-<%# The homepage's centered content column (--home-width and --home-gutter in home.css). %>
-<footer class="site-footer mx-auto mt-24 max-w-[1120px] px-6 text-sm text-muted-foreground sm:px-8">
-  <div class="border-t border-border">
-  <div class="grid grid-cols-2 gap-8 pt-14 pb-10 md:grid-cols-4">
-    <% columns.each do |title, links| %>
-      <%= lc_stack as: :nav, gap: :heading, aria: { label: title } do %>
-        <p class="mb-tight text-[13px] font-extrabold text-foreground"><%= title %></p>
-        <% links.each do |text, url, icon| %>
-          <a href="<%= url %>"<% if icon == :github %> data-umami-event="github" data-umami-event-place="footer"<% end %> class="inline-flex items-center gap-related text-muted-foreground no-underline transition-colors hover:text-foreground">
-            <% if icon %><svg viewBox="0 0 24 24" class="size-4 flex-none" aria-hidden="true" focusable="false"><%= icons.fetch(icon).html_safe %></svg><% end %>
-            <%= text %>
-          </a>
-        <% end %>
+
+<footer class="site-footer<%= " site-footer--illustrated" if @page == Docs::HOME %>">
+  <% if @page == Docs::HOME %>
+    <div class="footer-landscape" data-parallax-footer aria-hidden="true">
+      <%= image_tag "parcela-terrain.webp", alt: "", width: 1440, height: 480, loading: "lazy", decoding: "async" %>
+    </div>
+  <% end %>
+  <div class="site-footer-inner">
+    <div class="site-footer-directory">
+      <a class="site-wordmark" href="/" aria-label="Parcela home">
+        <%= image_tag "logo.svg", alt: "", width: 23, height: 23 %>
+        <span>Parcela</span>
+      </a>
+      <% columns.each do |title, links| %>
+        <nav aria-label="<%= title %>">
+          <p><%= title %></p>
+          <ul>
+            <% links.each do |label, url| %>
+              <li>
+                <% if url == repository %>
+                  <%= link_to label, url, data: { umami_event: "github", umami_event_place: "footer" } %>
+                <% else %>
+                  <%= link_to label, url %>
+                <% end %>
+              </li>
+            <% end %>
+          </ul>
+        </nav>
       <% end %>
-    <% end %>
-  </div>
-  <p class="pb-10 text-[13px] text-muted-foreground/80">© <%= Date.current.year %> <a href="https://github.com/lostcoords" class="hover:text-foreground">LOST COORDS</a></p>
+    </div>
+    <div class="site-footer-meta">
+      <p>© <%= Date.current.year %> <a href="https://github.com/lostcoords">LOST COORDS</a></p>
+      <nav aria-label="About the project">
+        <a href="/about">About</a>
+        <a href="/contact">Contact</a>
+        <a href="/privacy">Privacy</a>
+      </nav>
+    </div>
   </div>
 </footer>

@@ -1,24 +1,207 @@
-.site-header {
-  --lc-glass-bar-fill: color-mix(in oklab, var(--background) 86%, var(--parcela-brand) 5%);
-  --lc-glass-bar-edge: color-mix(in oklab, var(--parcela-brand) 16%, transparent);
+.docs-shell {
+  --lc-docs-shell-sidebar-width: 14.5rem;
+  --lc-docs-shell-contents-width: 13rem;
+  max-inline-size: 87rem;
+  gap: clamp(2.5rem, 4vw, 3.5rem);
 }
 
-.docs-shell {
-  --lc-docs-shell-sidebar-width: 14rem;
-  --lc-docs-shell-contents-width: 12rem;
+.docs-main {
+  max-inline-size: 46.25rem;
+  margin-inline: auto;
+}
+
+.docs-nav-link {
+  border-radius: 0.625rem;
+}
+
+.docs-nav-link[aria-current="page"],
+.docs-section-link[aria-current="location"] {
+  color: var(--parcela-brand-ink);
+  font-weight: 750;
+}
+
+.docs-outline-label {
+  margin-block-end: 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 800;
+}
+
+.docs-outline {
+  --primary: var(--parcela-brand);
+  overflow-wrap: anywhere;
+}
+
+.docs-section-link {
+  padding-block: 0.4rem;
+  line-height: 1.45;
+}
+
+.docs-section-link:hover,
+.docs-markdown:hover {
+  color: var(--parcela-brand-ink);
+}
+
+.docs-markdown {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin-block-start: 1.25rem;
+  padding-block: 0.875rem;
+  border-block-start: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.docs-sections {
+  margin-block: -1rem 0.75rem;
+}
+
+.docs-sections-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-block-size: 2.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.docs-pager {
+  margin-block-start: 4rem;
 }
 
 .docs-article {
   --lc-reading-measure: 100%;
-  --lc-reading-flow: 1.1em;
+  --lc-reading-flow: 1em;
   --lc-reading-marker: var(--parcela-brand);
+  --lc-reading-h1-size: clamp(2rem, 4.5vw, 2.85rem);
+  --lc-reading-h2-size: clamp(1.4rem, 2.5vw, 1.65rem);
+  --lc-reading-heading-leading: 1.22;
   overflow-wrap: anywhere;
 }
 
+.docs-copy {
+  color: #44423f;
+  font-weight: 500;
+}
+
+.docs-copy :is(h1, h2, h3) {
+  letter-spacing: -0.04em;
+  font-weight: 800;
+}
+
+.docs-copy h1 {
+  letter-spacing: -0.05em;
+}
+
+.docs-copy h1 + p {
+  margin-block-start: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: clamp(1.03rem, 2vw, 1.17rem);
+  line-height: 1.65;
+}
+
+.docs-copy h2 {
+  margin-block-start: clamp(1.875rem, 4vw, 2.75rem);
+}
+
+.docs-copy h2 + :is(ul, ol, p) {
+  margin-block-start: 0.9rem;
+}
+
+.docs-copy .heading-link {
+  font-weight: inherit;
+}
+
+.docs-copy a:not(.heading-link) {
+  text-underline-offset: 0.18em;
+  text-decoration-color: color-mix(in srgb, var(--parcela-brand) 60%, transparent);
+}
+
+.docs-copy a:not(.heading-link):hover {
+  text-decoration-color: currentColor;
+}
+
+.docs-copy a:focus-visible,
+.docs-markdown:focus-visible {
+  border-radius: 0.25rem;
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.docs-copy strong {
+  font-weight: 750;
+}
+
+.docs-copy :is(p, li, td) code:not(pre code) {
+  border-radius: 0.32rem;
+  box-decoration-break: clone;
+}
+
+/* All four starting points remain ordinary links in Markdown and the API. */
+.docs-index #start-an-app + ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: 0.875rem;
+  padding: 0;
+  list-style: none;
+}
+
+.docs-index #start-an-app + ul li {
+  margin: 0;
+  padding: 0;
+}
+
+.docs-index #start-an-app + ul a {
+  display: block;
+  position: relative;
+  block-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: 0.9375rem;
+  padding: clamp(1rem, 2vw, 1.25rem);
+  color: var(--muted-foreground);
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  text-decoration: none;
+}
+
+.docs-index #start-an-app + ul strong {
+  display: block;
+  margin-inline-end: 1.75rem;
+  margin-block-end: 0.35rem;
+  font-size: 1.0625rem;
+  letter-spacing: -0.025em;
+}
+
+.docs-index #start-an-app + ul a::after {
+  content: "→" / "";
+  position: absolute;
+  inset: 1.2rem 1.25rem auto auto;
+  font: 600 1.25rem/1 var(--font-mono);
+  color: var(--parcela-brand);
+}
+
+.docs-index #start-an-app + ul a:is(:hover, :focus-visible, :active) {
+  background: color-mix(in srgb, var(--parcela-brand-tint) 45%, white);
+  border-color: var(--parcela-brand);
+}
+
 /* The first and last cells sit flush against the scrollport. Leave room for link outlines. */
-.docs-article table {
+.docs-copy table {
   display: block;
   overflow-x: auto;
-  padding-inline: var(--lc-focus-clearance);
-  scroll-padding-inline: var(--lc-focus-clearance);
+  padding: var(--lc-focus-clearance);
+  scroll-padding: var(--lc-focus-clearance);
+}
+
+.docs-copy :is(td, th) {
+  padding-block: 0.75rem;
+  line-height: 1.6;
+}
+
+.docs-copy th {
+  font-weight: 750;
 }

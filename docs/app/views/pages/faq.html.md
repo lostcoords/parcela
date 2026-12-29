@@ -30,7 +30,7 @@ A `.localhost` link on the phone points back to the phone. On an installation th
 
 ## Do I need another Brave profile?
 
-Use your usual one. [Pair it once over SSH](/docs/shared-machines#pair-a-browser-over-ssh) and bookmark the address. The approval covers that profile on that Mac. A private window or another user on the Mac won’t inherit it. Anyone using your unlocked profile can manage your projects.
+Use your usual one. [Pair it once over SSH](/docs/shared-machines#pair-a-browser-over-ssh) and bookmark the address. The approval covers that profile on that Mac. A private window or another user on the Mac won't inherit it. Anyone using your unlocked profile can manage your projects.
 
 ## Can one CLI manage several machines?
 

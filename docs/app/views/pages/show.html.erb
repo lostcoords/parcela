@@ -1,7 +1,14 @@
-<%= lc_docs_shell navigation: render("shared/navigation"), contents: render("shared/outline"),
-                  menu_label: "Pages", main_attributes: { class: "max-w-3xl" }, class: "docs-shell" do %>
-  <article class="docs-article">
-    <%= lc_prose tone: :default do %>
+<% outline = render "shared/outline" %>
+<%= lc_docs_shell navigation: render("shared/navigation"), contents: outline,
+                  menu_label: "Browse guides", main_attributes: { class: "docs-main" }, class: "docs-shell" do %>
+  <% if outline.present? && @page.slug != "docs" %>
+    <%= lc_collapsible title: "On this page", variant: :plain, indicator: :chevron, indicator_position: :start,
+                       class: "docs-sections xl:hidden", summary_attributes: { class: "docs-sections-toggle" } do %>
+      <%= outline %>
+    <% end %>
+  <% end %>
+  <article class="<%= class_names("docs-article", "docs-index": @page.slug == "docs") %>">
+    <%= lc_prose tone: :default, class: "docs-copy" do %>
       <%= page_html(@entry.html) %>
     <% end %>
   </article>

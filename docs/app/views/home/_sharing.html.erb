@@ -1,37 +1,8 @@
-<% devices = [
-  { key: "local", title: "On your computer", url: "https://shop-k4h7nv2q5z.localhost:1443", text: "Start with `parcela up`. The app runs here." },
-  { key: "phone", title: "On your LAN", url: "https://shop-k4h7nv2q5z.local:1443", flag: "parcela share lan web", text: "Trust the local CA and approve the phone's browser." },
-  { key: "tailnet", title: "On your tailnet", url: "https://app-k4h7nv2q5z.team.ts.net", flag: "parcela share tailnet web", text: "Use a private service name or a domain you manage." }
-] %>
-<section class="home-section share" aria-labelledby="sharing" data-controller="home-entrance">
-  <div class="section-head center">
-    <%= section_heading "sharing" do %>Share with <%= pen_mark "other devices" %><% end %>
-    <p class="section-lead">
-      A native run starts locally. On an installation with sharing enabled, pick one service and one network. Check the visitor's code before you approve their browser.
-    </p>
-    <div class="section-actions"><%= lc_button_link_to "Check sharing requirements", "/docs/sharing", icon: "arrow-right", icon_position: :end %></div>
+<section class="home-section sharing" aria-labelledby="sharing">
+  <div class="chapter">
+    <%= section_heading "sharing", "Try it on your phone." %>
+    <p>If sharing is enabled, share one service over LAN or Tailscale. Open the link on your phone and use the code to approve the request in the dashboard.</p>
+    <%= link_to "/docs/sharing" do %>Share a service <%= home_icon "arrow-right" %><% end %>
   </div>
-  <%# Arrows run from this machine's screen to each other screen. They are measured, so they follow the layout at every width. %>
-  <div class="net" data-controller="home-arrows">
-    <svg class="arrows" aria-hidden="true" data-home-arrows-target="svg">
-      <% devices.select { it[:flag] }.each_with_index do |device, i| %>
-        <g style="--delay: <%= i * 300 %>ms"><path class="stroke" pathLength="1" data-home-arrows-target="stroke"/><path class="head" pathLength="1" data-home-arrows-target="head"/></g>
-      <% end %>
-    </svg>
-    <% devices.each_with_index do |device, i| %>
-      <figure class="device <%= device[:key] %>" style="--delay: <%= i * 300 %>ms" data-home-arrows-target="figure">
-        <div class="screen" data-home-arrows-target="screen">
-          <%= device_frame url: device[:url], kind: device[:key] == "phone" ? :phone : :laptop %>
-        </div>
-        <figcaption>
-          <h3><%= device[:title] %></h3>
-          <p><%= code_text(device[:text]) %></p>
-          <% if device[:flag] %><code class="sr-only"><%= device[:flag] %></code><% end %>
-        </figcaption>
-      </figure>
-    <% end %>
-    <% devices.select { it[:flag] }.each_with_index do |device, i| %>
-      <code class="flag" style="--delay: <%= i * 300 + 500 %>ms" aria-hidden="true" data-home-arrows-target="flag" data-full="<%= device[:flag] %>" data-short="<%= device[:flag].delete_prefix("parcela share ") %>"><%= device[:flag] %></code>
-    <% end %>
-  </div>
+  <%= render "home/devices" %>
 </section>

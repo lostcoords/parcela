@@ -80,12 +80,12 @@ Run `seo/check` from the repository root to check the search inventory. Run `scr
 
 | Location | Contents |
 | --- | --- |
-| `app/assets/tailwind/application.css` | Tailwind, lostcoords-ui imports and dark theme tokens |
-| `app/assets/stylesheets/site.css` | Fonts, tool icons, diagrams and article text |
+| `app/assets/tailwind/application.css` | Tailwind, lostcoords-ui imports and light theme tokens |
+| `app/assets/stylesheets/site.css` | Fonts, site header and footer, and diagrams |
 | `app/assets/stylesheets/highlight.css` | Rouge syntax colors |
 | `app/views/shared/` | Header, search, sidebar, page outline, pager and footer |
 
-Use `lc_code_block` for code with a copy button. The site loads `lostcoords/ui/helpers/core` for copy actions and lazy controllers. The full entry point includes Turbo, which the static site doesn't use. The first search loads MiniSearch and `/search.json`. The index has an entry for each guide and each H2 or H3 section.
+Use `lc_code_block` for code with a copy button. The site loads `lostcoords/ui/helpers/core` for copy actions and lazy controllers. The full entry point includes Turbo, which the static site doesn't use. The first search loads MiniSearch and `/search.json`. The index has an entry for each guide and each H2 or H3 section. The landing page loads the local Lenis module for wheel smoothing and decorative parallax when reduced motion is off.
 
 After a lostcoords-ui upgrade, run `bin/rails g lostcoords_ui:agents`. Include the refreshed `AGENTS.md` with the lockfile and check search in a browser. The Rails suite checks the kit version.
 
@@ -99,7 +99,7 @@ bundle info --path lostcoords-ui
 
 These settings stay in the ignored `docs/.bundle` directory. To return to the pinned source, run `bundle config unset --local local.lostcoords-ui` and `bundle config unset --local disable_local_branch_check`.
 
-The site uses `data-theme="dark"` and `darkreader-lock`. The header, social cards, favicon and Apple touch icon use Fence Buddy from `assets/brand/logo.png`. The touch icon is a 180 px square on `#171717`.
+The site uses a light theme with the orange Parcela mark from the dashboard. The header and favicon render `app/assets/images/logo.svg`. The social cards use the same mark, and the Apple touch icon has a white background. The landing footer uses `app/assets/images/parcela-terrain.webp`.
 
 ## Check machine-readable pages
 

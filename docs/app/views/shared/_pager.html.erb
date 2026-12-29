@@ -3,5 +3,5 @@
   <% previous = listed[index - 1] if index.positive? %>
   <% following = listed[index + 1] %>
   <%= lc_pager previous: ([previous.title, previous.path] if previous),
-               next: ([following.title, following.path] if following), class: "mt-16" %>
+               next: ([following.title, following.path] if following), class: "docs-pager" %>
 <% end %>

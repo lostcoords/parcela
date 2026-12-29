@@ -1,19 +1,7 @@
 <section class="cta" aria-labelledby="install">
-  <div class="cta-inner">
-    <div class="pitch">
-      <%= image_tag "logo.png", alt: "", width: 120, height: 120, class: "mascot" %>
-      <div>
-        <%= section_heading "install" do %>Start a <%= pen_mark "project" %><% end %>
-        <p class="cta-lead">Follow the <%= lc_link "Linux pilot guide", "/docs/installation" %> to install Parcela and enroll your account.</p>
-        <p class="project-note">Linux pilot · AGPL-3.0-only</p>
-      </div>
-    </div>
-    <div class="cta-try">
-      <%= version_command "cta-command" %>
-      <div class="cta-actions">
-        <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "cta" } %>
-        <%= lc_button_link_to "Read the docs", "/docs", variant: :secondary %>
-      </div>
-    </div>
+  <%= section_heading "install", "Run your first project." %>
+  <div class="hero-actions">
+    <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "cta" } %>
+    <%= lc_button_link_to "Install on Linux", "/docs/installation", size: :lg, variant: :outline %>
   </div>
 </section>

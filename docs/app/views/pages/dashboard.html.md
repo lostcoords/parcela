@@ -1,10 +1,16 @@
 # Use the dashboard
 
-Open your saved dashboard in the browser profile you usually use. In **Projects**, expand a checkout to see its services. Each web service shows its URL and sharing controls. Startup hooks have a separate section. Use the footer to inspect the checkout or review its commands and data. For a [new device or a lost private bookmark](#use-a-different-computer), use the SSH instructions below.
+Open an app, read its logs or restart one service while the rest of the project keeps running.
 
-Run `parcela ui` on the computer running your app. For a local browser, choose `l` if prompted and open the one-use link on that computer. It signs you in as the account that requested it. Keep the link private.
+Open your bookmark in the browser profile you used to sign in. For a new local session, run this command in a private terminal on the computer running the app.
 
-A one-use `.localhost` link works only on the server. To sign in from your Mac, [use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
+```sh
+parcela ui
+```
+
+Choose `l` if prompted. Open the one-use link on that computer. It signs you in as the account that requested it. Keep it private.
+
+A `.localhost` link only works on the server. To manage a project from a different computer, [use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
 
 ## Reopen the local dashboard
 
@@ -16,7 +22,7 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 ## Find your checkout
 
-In **Projects**, choose a project to see its checkouts. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. In the project list, the service count beside a running checkout takes you straight to its services. Hover over an action icon or use Tab to see its label. The play and stop icons control the whole checkout.
+In **Projects**, choose a project and expand a checkout to see its services. Startup hooks have a separate section. Use the footer to inspect the checkout or review its commands and data. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. In the project list, the service count beside a running checkout takes you straight to its services. Hover over an action icon or use Tab to see its label. The play and stop icons control the whole checkout.
 
 **Services** lists one row per service across active runs. Filter by status or press `/` and enter a service name, process ID or port. Check the **Checkout** column, then choose the project name in that row to open the checkout.
 
@@ -47,7 +53,7 @@ New checkouts stay stopped. Open **Start** to review the first run. If you use t
 
 ## Check what Start will run
 
-Choose **Start** to review the checkout. Read **Commands & data**. Check the working directory and the hooks that prepare data. A command can change files or reach an external database with your permissions.
+Choose **Start** and check the working directory and hooks under **Commands & data**. Those commands run with your permissions and may change files or reach an external database.
 
 The confirmation lists variable names. Only the owner supplies [private values](/docs/configuration#private-inputs). If you change the file while the confirmation is open, review the new plan before starting.
 
@@ -85,7 +91,7 @@ Keep using your bookmark in the paired browser profile. If you lose it, run `ssh
 
 Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
 
-On your Mac, **Host only** marks a local URL that opens on the server. For a service shared over Tailscale, choose **Open shared app** under its project. Each app requires [separate access](/docs/sharing).
+**Host only** marks a local URL you can open on the server. For a service shared over Tailscale, choose **Open shared app** under its project. Each app requires [separate access](/docs/sharing).
 
 **Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 

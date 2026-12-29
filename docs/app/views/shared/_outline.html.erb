@@ -1,7 +1,14 @@
 <% if @entry.headings.size > 1 %>
-  <%= lc_toc do |toc| %>
-    <% @entry.headings.each do |heading| %>
-      <%= toc.link heading.text, "##{heading.id}", indent: heading.level == 3 %>
+  <div class="docs-outline">
+    <p class="docs-outline-label hidden xl:block">On this page</p>
+    <%= lc_toc do |toc| %>
+      <% @entry.headings.each do |heading| %>
+        <%= toc.link heading.text, "##{heading.id}", indent: heading.level == 3, class: "docs-section-link" %>
+      <% end %>
     <% end %>
-  <% end %>
+    <%= link_to @page.markdown_path, class: "docs-markdown" do %>
+      <%= lc_icon "document-text", class: "size-4" %>
+      Read Markdown
+    <% end %>
+  </div>
 <% end %>

@@ -1,54 +1,35 @@
 # Get started
 
-Already paired? Open your dashboard bookmark in that browser profile. In **Projects**, select your checkout to see its status, read logs or restart a service.
+Start a checkout on your computer and open its local HTTPS address.
 
-To develop a separate change, open **Checkouts** in **Projects**, choose the source folder and select **New checkout**. Review the source revision and folder, then create the stopped checkout. Select **Start** to review its commands and data. If your tools come from your terminal, use the start command shown for the new folder on the host.
+This guide uses the native Linux pilot. You'll need a checkout and the tools you normally use to run the app. You can also [ask your coding agent to set up the project](#install-it-with-your-agent).
 
-[Pair another browser or recover your bookmark](/docs/shared-machines#pair-a-browser-over-ssh). For terminal options, use [the CLI reference](/docs/cli).
+Already paired with a server? Open your bookmark in the paired browser profile and [find your checkout in the dashboard](/docs/dashboard#find-your-checkout). You can [pair another browser or recover your bookmark](/docs/shared-machines#pair-a-browser-over-ssh) over SSH.
 
 ## Install it by hand
 
-On a machine with Parcela already installed, ask the administrator to enroll your operating system login. Sign in again to pick up the new permissions. If you're setting up the machine yourself, follow the [native installation guide](/docs/installation).
+If you manage this machine, follow the [installation guide](/docs/installation). Otherwise, ask the administrator to enroll your operating system account. Sign in again to pick up the new permissions.
 
-Run `parcela doctor`. Check the login and the HTTPS port. Your user service may be stopped before the first run. [Check certificate trust](#open-the-https-address) separately.
+In your usual terminal, check the version and account.
 
-## Install it with your agent
-
-Paste this prompt in a trusted checkout. Use `parcela init --prompt` for instructions from the installed CLI.
-
-```text
-Set up Parcela for this repository so I can run two worktrees side by side.
-
-Read the repository instructions and the development scripts. Check
-parcela --version and parcela --help. If it isn't installed, explain
-the options before changing the machine. Never change system trust,
-expose a service or copy credentials. Don't read private input files.
-
-Identify each foreground command and its readiness check.
-Show where PostgreSQL data, uploads,
-queues and caches live. Point out effects on other checkouts.
-Use checkout-specific locations under PARCELA_DATA_DIR where suitable.
-
-Read parcela init --prompt,
-https://parcela.run/docs/frameworks.md and
-https://parcela.run/docs/configuration.md.
-Inspect an existing manifest with parcela init. Otherwise propose
-parcela.yaml using the project's own commands. Bind each HTTP server
-to 127.0.0.1 on its own $PORT. Run one-off tasks with the project's own tools.
-List the names of any private inputs the owner needs to supply.
-With approval, start locally with parcela up and check its readiness result.
-
-Show the proposed changes first. Ask before running project commands.
-Report the exact URL, what you verified and how to stop this checkout.
+```sh
+parcela --version
+parcela doctor
 ```
+
+Check your login and the HTTPS port. Your user service may be stopped before the first run. [Check certificate trust before opening the app](#open-the-https-address).
 
 ## Review the project
 
-In the checkout, run `parcela init`. With an existing `parcela.yaml`, it shows what will run without starting services or reading private inputs. Review the hooks too. A setup script may create a database or contact an external service.
+Open the checkout in your terminal. If there's no `parcela.yaml` yet, [configure your app](/docs/frameworks) or [try the Python example](/docs/tutorial).
 
-If there's no file yet, [configure your app](/docs/frameworks) or [try the Python example](/docs/tutorial).
+```sh
+parcela init
+```
 
-Select the runtime you normally use in this terminal. Parcela remembers this checkout's [tool directories](/docs/configuration#how-parcela-finds-tools) for the dashboard. Give the app any required secrets through [private inputs](/docs/configuration#private-inputs).
+With an existing `parcela.yaml`, this shows the commands, readiness checks and variable names without starting services or reading private inputs. Review the hooks too. A setup script may create a database or contact an external service.
+
+Select the runtime you normally use in this terminal. When you start the app, Parcela remembers this checkout's [tool directories](/docs/configuration#how-parcela-finds-tools) for the dashboard. Give the app any required secrets through [private inputs](/docs/configuration#private-inputs).
 
 ## Start locally
 
@@ -74,12 +55,53 @@ curl --cacert "$certdir/root.crt" https://shop-k4h7nv2q5z.localhost:1443/
 
 ## See what started
 
-Run `parcela ui` in a private terminal. If you see a choice, type `l` and press Enter for a local link. Open the one-use link on this computer. Keep the sign-in link out of chat and logs.
+Run this command in a private terminal on the same computer.
 
-In the [dashboard](/docs/dashboard), choose your project under **Projects**. Find the checkout by its path. Each web service has its own URL.
+```sh
+parcela ui
+```
+
+If you see a choice, type `l` and press Enter for a local link. Open the one-use link on this computer. Keep it out of chat and logs.
+
+In the [dashboard](/docs/dashboard), choose your project under **Projects**. Find the checkout by its path. Each web service has its own URL. To check progress in your terminal, run [`parcela status`](/docs/cli).
 
 ## Stop the app
 
-Run `parcela down` in the same checkout. The services stop. Your files, data and reserved names stay in place for the next run.
+Run this command in the checkout you started.
 
-To compare two changes side by side, [create a second checkout](/docs/worktrees).
+```sh
+parcela down
+```
+
+The services stop. Your files, data and reserved names stay in place for the next run.
+
+To run both branches at once, [create a second checkout](/docs/worktrees). You can also [create a stopped checkout from the dashboard](/docs/dashboard#add-a-checkout).
+
+## Install it with your agent
+
+Paste this prompt in a trusted checkout. Use `parcela init --prompt` for instructions from the installed CLI.
+
+```text
+Set up Parcela for this repository so I can run two worktrees side by side.
+
+Read the repository instructions and the development scripts. Check
+parcela --version and parcela --help. If it isn't installed, explain
+the options before changing the machine. Never change system trust,
+expose a service or copy credentials. Don't read private input files.
+
+Identify each foreground command and its readiness check.
+Show where PostgreSQL data, uploads, queues and caches live. Point out effects on other checkouts.
+Use checkout-specific locations under PARCELA_DATA_DIR where suitable.
+
+Read parcela init --prompt,
+https://parcela.run/docs/frameworks.md and
+https://parcela.run/docs/configuration.md.
+Inspect an existing manifest with parcela init. Otherwise propose
+parcela.yaml using the project's own commands. Bind each HTTP server
+to 127.0.0.1 on its own $PORT. Run one-off tasks with the project's own tools.
+List the names of any private inputs the owner needs to supply.
+With approval, start locally with parcela up and check its readiness result.
+
+Show the proposed changes first. Ask before running project commands.
+Report the exact URL, what you verified and how to stop this checkout.
+```

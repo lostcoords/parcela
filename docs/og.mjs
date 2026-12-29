@@ -2,15 +2,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
 
-// Social cards: 1200x630 PNGs with a page's title and description, the mascot in a menu
-// tile and the landing page's plot grid behind.
+// Social cards feature the dashboard mark over the site's halftone grid.
 const here = import.meta.dirname;
 const fontFiles = ['MPLUSRounded1c-Medium.ttf', 'MPLUSRounded1c-ExtraBold.ttf'].map((name) => join(here, 'og', name));
 const font = { fontFiles, loadSystemFonts: false, defaultFontFamily: 'Rounded Mplus 1c Medium' };
 // Each weight is its own family in these files.
 const family = (weight) => `font-family="Rounded Mplus 1c ${weight >= 700 ? 'ExtraBold' : 'Medium'}"`;
-const logo = readFileSync(join(here, '../assets/brand/logo.png')).toString('base64');
-const mascot = (x, y, size) => `<image x="${x}" y="${y}" width="${size}" height="${size}" href="data:image/png;base64,${logo}"/>`;
+const logo = readFileSync(join(here, 'app/assets/images/logo.svg'), 'utf8');
+const mark = (x, y, size) => `<g transform="translate(${x} ${y}) scale(${size / 32})">${logo}</g>`;
 
 const width = 1200;
 const height = 630;
@@ -50,9 +49,9 @@ function grid() {
   const lines = [];
   for (let x = 0; x <= width; x += size) lines.push(`<line x1="${x}" y1="0" x2="${x}" y2="${height}"/>`);
   for (let y = 15; y <= height; y += size) lines.push(`<line x1="0" y1="${y}" x2="${width}" y2="${y}"/>`);
-  return `<pattern id="dots" width="18.75" height="18.75" patternUnits="userSpaceOnUse" x="9.4" y="24.4"><circle cx="0" cy="0" r="1.4" fill="#293239"/></pattern>
+  return `<pattern id="dots" width="18.75" height="18.75" patternUnits="userSpaceOnUse" x="9.4" y="24.4"><circle cx="0" cy="0" r="1.4" fill="#e9b6a4"/></pattern>
   <rect width="${width}" height="${height}" fill="url(#dots)"/>
-  <g stroke="#1c2329" stroke-width="2">${lines.join('')}</g>`;
+  <g stroke="#f1dfd7" stroke-width="2">${lines.join('')}</g>`;
 }
 
 export function renderCard({ title, description }) {
@@ -66,18 +65,16 @@ export function renderCard({ title, description }) {
     .map((line, i) => `<text x="${x}" y="${y + i * step}" font-size="${size}" ${family(weight)} fill="${fill}">${escape(line)}</text>`)
     .join('');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-  <rect width="${width}" height="${height}" fill="#0c1219"/>
+  <rect width="${width}" height="${height}" fill="#fff"/>
   ${grid()}
-  <rect x="40" y="40" width="720" height="550" rx="40" fill="#181f25" fill-opacity="0.92"/>
-  <rect x="810" y="140" width="300" height="320" rx="44" fill="#1f272e"/>
-  ${mascot(842, 178, 236)}
-  <rect x="80" y="84" width="20" height="20" rx="6" fill="#64e7c1"/>
-  <rect x="106" y="84" width="20" height="20" rx="6" fill="#ff5a5f"/>
-  <rect x="132" y="84" width="20" height="20" rx="6" fill="#3cc46a"/>
-  <text x="168" y="102" font-size="28" ${family(800)} fill="#edf5fa">Parcela</text>
-  ${text(titleLines, 80, titleTop, titleStep, titleSize, 800, '#edf5fa')}
-  ${text(descriptionLines, 80, descriptionTop, 40, 28, 500, '#b5c4cb')}
-  <text x="80" y="550" font-size="26" ${family(800)} fill="#64e7c1">parcela.run</text>
+  <rect x="40" y="40" width="720" height="550" rx="40" fill="#fff"/>
+  <rect x="810" y="140" width="300" height="320" rx="44" fill="#fff1ea"/>
+  ${mark(862, 208, 196)}
+  ${mark(80, 71, 42)}
+  <text x="135" y="102" font-size="28" ${family(800)} fill="#21211f">Parcela</text>
+  ${text(titleLines, 80, titleTop, titleStep, titleSize, 800, '#21211f')}
+  ${text(descriptionLines, 80, descriptionTop, 40, 28, 500, '#625d58')}
+  <text x="80" y="550" font-size="26" ${family(800)} fill="#ab3414">parcela.run</text>
 </svg>`;
   return new Resvg(svg, { font, fitTo: { mode: 'width', value: width } }).render().asPng();
 }

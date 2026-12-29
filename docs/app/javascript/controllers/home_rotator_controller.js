@@ -1,39 +1,41 @@
 import { Controller } from "@hotwired/stimulus"
 import { prefersReducedMotion } from "lostcoords/ui/helpers/viewport"
 
-// The hero's agent name: every 3 s the next one rolls up into place, and the box eases to
-// its width. Without motion the first name stays.
 export default class extends Controller {
-  static targets = ["item"]
+  static targets = ["item", "control"]
 
   connect() {
-    this.current = Math.max(0, this.itemTargets.findIndex(item => item.dataset.state === "current"))
-    this.resize = new ResizeObserver(() => this.measure())
-    this.itemTargets.forEach((item) => this.resize.observe(item))
-    this.measure()
-    if (this.itemTargets.length > 1) this.timer = setInterval(() => this.advance(), 3000)
+    this.index = this.itemTargets.findIndex(item => item.dataset.state === "current")
+    this.controlTarget.hidden = false
+    this.start()
   }
 
   disconnect() {
     clearInterval(this.timer)
-    this.resize.disconnect()
+  }
+
+  toggle() {
+    const paused = this.controlTarget.getAttribute("aria-pressed") !== "true"
+    this.controlTarget.setAttribute("aria-pressed", String(paused))
+    clearInterval(this.timer)
+    if (!paused) this.start()
+  }
+
+  start() {
+    this.timer = setInterval(() => this.advance(), 2800)
   }
 
   advance() {
-    // Respect preference changes while the page is open.
-    if (prefersReducedMotion()) return
-    const count = this.itemTargets.length
-    this.current = (this.current + 1) % count
-    this.itemTargets.forEach((item, index) => {
-      if (index === this.current) item.dataset.state = "current"
-      else if (index === (this.current + count - 1) % count) item.dataset.state = "past"
+    if (prefersReducedMotion() || document.hidden) return
+
+    const items = this.itemTargets
+    const previous = items[this.index]
+    const nextIndex = (this.index + 1) % items.length
+    items.forEach(item => {
+      if (item === previous) item.dataset.state = "past"
+      else if (item === items[nextIndex]) item.dataset.state = "current"
       else delete item.dataset.state
     })
-    this.measure()
-  }
-
-  measure() {
-    const width = this.itemTargets[this.current]?.offsetWidth
-    if (width) this.element.style.width = `${width}px`
+    this.index = nextIndex
   }
 }

@@ -1,11 +1,11 @@
 <% content_for :stylesheets, "home" %>
-<main id="main" class="home" data-controller="home-reveal">
-  <%= render "home/prints" %>
+<main id="main" class="home" data-controller="home-motion">
   <%= render "home/hero" %>
-  <%= render "home/stack" %>
-  <%= render "home/compare" %>
-  <%= render "home/sharing" %>
-  <%= render "home/features" %>
-  <%= render "home/questions" %>
-  <%= render "home/cta" %>
+  <div class="home-content">
+    <%= render "home/worktrees" %>
+    <%= render "home/features" %>
+    <%= render "home/sharing" %>
+    <%= render "home/questions" %>
+    <%= render "home/cta" %>
+  </div>
 </main>

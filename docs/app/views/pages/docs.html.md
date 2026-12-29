@@ -1,30 +1,31 @@
 # Documentation
 
-To run a second copy of your app, open its checkout and run `parcela up`. Each checkout gets its own processes and local HTTPS addresses. Two copies can still write to the same database.
-
-## Before you start
-
-These instructions cover the [machine installation](/docs/installation), available for testing on Linux. Check `parcela --version`. Earlier published binaries use a different setup.
+Run two checkouts side by side, each at its own local HTTPS address.
 
 ## Start an app
 
-| What you have | Where to start |
-| --- | --- |
-| An enrolled account and a `parcela.yaml` file | [Check the commands and start the app](/docs/getting-started) |
-| A working development server | [Describe how to run it](/docs/frameworks) |
-| Python 3 and an empty directory | [Try two copies of a small site](/docs/tutorial) |
-| A machine to set up for developers | [Install the native build](/docs/installation) |
+- [**Run an existing project** Review `parcela.yaml` and open your first local HTTPS address.](/docs/getting-started)
+- [**Configure your app** Use the command you already run to start your development server.](/docs/frameworks)
+- [**Run the tutorial** Use Python 3 to run two copies of a small site. Edit a file and see which copy changes.](/docs/tutorial)
+- [**Install on Linux** Set up the machine and enroll the accounts that can use Parcela.](/docs/installation)
+
+## Before you start
+
+These guides cover the native [machine installation](/docs/installation), available for testing on Linux. Run `parcela --version` on the computer that holds your checkout. Earlier published binaries use a different setup.
+
+Each checkout gets its own processes and addresses. Two copies can still write to the same database. [Check where your app stores data](/docs/frameworks#separate-data) before you run the second copy.
 
 ## Work on a checkout
 
 - [Open the dashboard](/docs/dashboard) to see which copy is running and read a service's logs.
 - [Create a worktree](/docs/worktrees) to compare a change with the original.
-- [Keep app data separate](/docs/frameworks#separate-data) before running a second worker.
-- [Find out why a URL stopped working](/docs/troubleshooting) without restarting every project.
+- [Troubleshoot a URL](/docs/troubleshooting) when the app starts but the page won't load.
 
 ## Give someone access
 
-A `.localhost` link always opens on the reader's own computer. [Private sharing](/docs/sharing) needs an optional build and an explicit grant. For a server without a desktop, read about [pairing a browser](/docs/shared-machines#pair-a-browser-over-ssh).
+A `.localhost` link points to the computer that opens it. With sharing enabled, you can [share a service](/docs/sharing) and approve a visitor's browser.
+
+To manage your own projects on a remote machine, [pair a browser over SSH](/docs/shared-machines#pair-a-browser-over-ssh). Pairing gives you dashboard access. Each shared app has its own browser approval.
 
 [Pull request previews](/docs/reviews) have a separate approval process. The native pilot can't launch a pull request.
 

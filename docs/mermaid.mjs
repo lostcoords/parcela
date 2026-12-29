@@ -4,24 +4,24 @@ import { readFileSync } from 'node:fs';
 import { renderMermaidSVG } from 'beautiful-mermaid';
 
 const theme = {
-  bg: '#101b25', fg: '#f1f7fc', muted: '#bdd1e0', surface: '#1c3140',
-  accent: '#76e3c3', line: '#71b9b3', border: '#526f81', font: 'system-ui',
+  bg: '#fcfaf9', fg: '#21211f', muted: '#625d58', surface: '#fff',
+  accent: '#ab3414', line: '#9f6b59', border: '#b9a89e', font: 'system-ui',
   padding: 16, nodeSpacing: 18, layerSpacing: 26, transparent: true
 };
 
 const styles = `
   .node text { font-weight: 600 }
-  .node tspan + tspan { font-weight: 400; fill: #bfd2df }
+  .node tspan + tspan { font-weight: 400; fill: #625d58 }
   .node rect { stroke-width: 1.15 }
   .node[data-shape="rectangle"] rect { rx: 8px; ry: 8px }
-  .node[data-shape="rounded"] rect { fill: #143f3b; stroke: #54c5a8; rx: 9px; ry: 9px }
-  .node[data-shape="rounded"] text, .node[data-shape="rounded"] tspan { fill: #a8f7db }
-  .node[data-shape="stadium"] rect { fill: #abf4dc; stroke: #abf4dc }
-  .node[data-shape="stadium"] text, .node[data-shape="stadium"] tspan { fill: #0f3733 }
-  .node[data-shape="diamond"] polygon { fill: #392f25; stroke: #dfb680 }
-  .node[data-shape="diamond"] text { fill: #ffdaae }
-  .subgraph > rect { fill: #13242f; stroke: #385166; rx: 10px; ry: 10px }
-  .subgraph > text { fill: #c3d7e6; font-weight: 600 }
+  .node[data-shape="rounded"] rect { fill: #fff1ea; stroke: #db8d73; rx: 9px; ry: 9px }
+  .node[data-shape="rounded"] text, .node[data-shape="rounded"] tspan { fill: #892c15 }
+  .node[data-shape="stadium"] rect { fill: #f8d0bf; stroke: #f8d0bf }
+  .node[data-shape="stadium"] text, .node[data-shape="stadium"] tspan { fill: #702711 }
+  .node[data-shape="diamond"] polygon { fill: #fff1ea; stroke: #d68064 }
+  .node[data-shape="diamond"] text { fill: #892c15 }
+  .subgraph > rect { fill: #f8f5f3; stroke: #b9a89e; rx: 10px; ry: 10px }
+  .subgraph > text { fill: #554b45; font-weight: 600 }
   .edge { stroke-width: 1.4; stroke-linejoin: round }
 `;
 

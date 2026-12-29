@@ -93,7 +93,7 @@ Both choices skip teardown and keep Parcela's stored data and snapshots. A main 
 
 To delete a linked folder, stop other programs writing to it first. Move or save any changes, including ignored files. Parcela checks the files against the recorded revision and refuses to remove a folder shared with another registration. Both deletion checks need Git to verify the stored files.
 
-For jj, the folder must be a linked workspace with an empty working-copy commit and no `.git` entry of its own. If you’ve saved settings specifically for that workspace, choose **Remove from Parcela** to keep them. Repository settings can stay in place.
+For jj, the folder must be a linked workspace with an empty working-copy commit and no `.git` entry of its own. If that workspace has its own settings, choose **Remove from Parcela** to keep them. Repository settings can stay in place.
 
 If a removal gets interrupted, check which files still exist. **Finish retirement** completes the registration change. It never retries folder deletion.
 

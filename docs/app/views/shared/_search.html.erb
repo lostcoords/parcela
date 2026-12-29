@@ -2,7 +2,7 @@
 <div class="contents" data-controller="docs-search" data-docs-search-url-value="/search.json" data-action="lc-search:query->docs-search#query">
   <%= lc_search label: "Search documentation", placeholder: "Search the docs…", trigger_label: "Search", class: "docs-search" %>
   <template data-docs-search-target="fallback">
-    <%= lc_search_result "Browse documentation", "/docs", detail: "Search could not load. Type to retry.", icon: "document-text" %>
+    <%= lc_search_result "Browse docs", "/docs", detail: "Search couldn't load. Type to try again.", icon: "document-text" %>
   </template>
   <template data-docs-search-target="group"><%= lc_search_group "Group" %></template>
   <% Docs::Search::GROUPS.each do |group, icon| %>
