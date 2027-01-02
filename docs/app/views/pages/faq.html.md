@@ -4,13 +4,21 @@
 
 These instructions cover the [machine installation](/docs/installation). Check `parcela --version` before making changes to a machine with an older release.
 
-## Do I need a server for a laptop?
+## Can I use it on a laptop?
 
-No. You can install the native build on a single Linux computer. The administrator enrolls your existing login. From then on, you start projects as yourself. The full native macOS installation is still under test.
+Yes. You can install the native build on a single Linux computer. The administrator enrolls your existing login. From then on, you start projects as yourself. The full native macOS installation is still under test.
 
 ## Will it find the Ruby I use in my terminal?
 
 Start with `parcela up` in the checkout where Ruby works. A new run saves the [tool directories](/docs/configuration#how-parcela-finds-tools) from your terminal for future dashboard starts. If your version manager needs your shell profile, [check the path to the actual executable](/docs/troubleshooting#my-terminal-finds-a-different-tool).
+
+## Do I need Docker?
+
+No. Parcela runs the development commands you already use, directly on your machine. If your app depends on a container, a service can [start it with Compose](/docs/configuration#compose) on Linux.
+
+## Does Parcela send usage data?
+
+The CLI doesn't send telemetry about your commands. The [privacy page](/privacy) covers this website.
 
 ## Why do my addresses have a suffix?
 
@@ -28,9 +36,9 @@ Yes. Other logins can reach loopback. Your dashboard requires a separate sign-in
 
 A `.localhost` link on the phone points back to the phone. On an installation that supports [private sharing](/docs/sharing), choose a network and one service. Give the visitor the shared URL and check the approval code together.
 
-## Do I need another Brave profile?
+## Do I need a separate browser profile for the dashboard?
 
-Use your usual one. [Pair it once over SSH](/docs/shared-machines#pair-a-browser-over-ssh) and bookmark the address. The approval covers that profile on that Mac. A private window or another user on the Mac won't inherit it. Anyone using your unlocked profile can manage your projects.
+No. To reach a remote machine, [pair your usual profile once over SSH](/docs/shared-machines#pair-a-browser-over-ssh) and bookmark the address. The approval covers that profile on that computer. A private window or another user on the computer won't inherit it. Anyone using your unlocked profile can manage your projects.
 
 ## Can one CLI manage several machines?
 
@@ -40,10 +48,10 @@ The CLI controls the machine where it runs. Use SSH to run `parcela` on another 
 
 Avoid running it under your login. A pull request can change setup scripts and commands. [Disposable VM previews](/docs/reviews) are still under test and disabled in the native pilot.
 
-## Upgrade Parcela
+## How do I upgrade Parcela?
 
 Ask the administrator to [preview the upgrade](/docs/installation#upgrade-or-remove-parcela).
 
-## Remove Parcela
+## How do I remove Parcela?
 
 `parcela down` stops the app and preserves its data. To release a name, [retire the checkout in the dashboard](/docs/worktrees#retire-a-checkout). Only an administrator can [remove Parcela](/docs/installation#upgrade-or-remove-parcela).

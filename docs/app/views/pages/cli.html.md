@@ -1,6 +1,8 @@
 # CLI reference
 
-Run `parcela --help` to check the commands available on your machine.
+Run `parcela --help` to check the commands available on your machine. Sharing and browser pairing need an [optional build](/docs/shared-machines).
+
+Three words come up throughout this page. A **workspace** is Parcela's record of one checkout. A **run** is one start of that workspace. The **user service** is the background process that manages your runs.
 
 Run `parcela` with no arguments to see status. Tables switch to stacked rows on narrow screens. Set `NO_COLOR=1` for plain text. Use `--json` for scripts that read individual fields.
 
@@ -35,7 +37,7 @@ In the examples, `CHECKOUT` is a directory. Find the full `WORKSPACE` and `RUN` 
 
 ## up
 
-`parcela up` starts locally. It waits for readiness and prints the assigned HTTPS addresses. The run supervisor keeps running after the command returns. Repeating `up` while a run is active can return the existing plan. To apply edits to startup settings, stop the run first.
+`parcela up` starts locally. It waits for readiness and prints the assigned HTTPS addresses. Your app keeps running after the command returns, under a process called the run supervisor. Repeating `up` while a run is active can return the existing plan. To apply edits to startup settings, stop the run first.
 
 A new start inside the checkout saves the [tool directories](/docs/configuration#how-parcela-finds-tools) on your terminal's `PATH`. A dashboard start or a start from a different checkout uses the selected checkout's own list.
 
@@ -63,11 +65,11 @@ Check the exit status before using the result. JSON output includes full IDs wit
 | `ready` | The app and its local routes are ready. |
 | `endpoints` | Service names, addresses and publication state. Check `route` before opening a URL. |
 | `reason`, `waiting`, `services` | The failed or pending check and the affected service. |
-| `shares` | Current grants. Match the run and check publication before sending an address. |
+| `shares` | Current grants. Each one shares a single service. Match the run and check publication before sending an address. |
 
 ## logs
 
-`parcela logs` shows recent output. Pass a service name to narrow it down. The default is 100 lines. Review output for secrets before sharing it.
+`parcela logs` shows recent output. Pass a service name to narrow it down. The default is 100 lines and the maximum is 1000. Review output for secrets before sharing it.
 
 ```sh
 parcela logs web -n 40
@@ -96,7 +98,7 @@ With [private access](/docs/shared-machines#pair-a-browser-over-ssh) enabled for
 | `l`, then Enter | Create a one-use link for a browser on the server. |
 | Enter | Finish without creating a link or starting a pairing request. |
 
-The shortcut `parcela ui --pair` starts pairing directly. Use `parcela ui --devices` to list control devices. Use `parcela ui --revoke NODE` to withdraw a device's access. App visitors have separate approvals.
+The `--pair`, `--devices` and `--revoke` flags exist only in the Linux build with private access. The shortcut `parcela ui --pair` starts pairing directly. Use `parcela ui --devices` to list control devices. Use `parcela ui --revoke NODE` to withdraw a device's access. App visitors have separate approvals.
 
 Use `ssh -t HOST parcela ui` for the menu. Use `ssh HOST parcela ui` without a terminal to print the private bookmark. If private access is unavailable, the command stops. A local pipe outside SSH or `parcela --json ui` requests a **local sign-in link**. Keep the URL and the JSON `launch` field private. To read the private address in a script, check `remote_dashboard.ready` in `parcela --json doctor` before reading `remote_dashboard.url`.
 
@@ -106,7 +108,7 @@ Use `ssh -t HOST parcela ui` for the menu. Use `ssh HOST parcela ui` without a t
 
 ## share and unshare
 
-The installation must permit the selected [private network](/docs/sharing). Name the HTTP service in scripts. An interactive terminal can offer a choice.
+The standard build runs apps locally and can't share them. With a build that includes sharing, the installation must also permit the selected [private network](/docs/sharing). Name the HTTP service in scripts. An interactive terminal can offer a choice.
 
 ```sh
 parcela share lan web

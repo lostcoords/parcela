@@ -1,8 +1,20 @@
 # Configure your app
 
-Start with the command you already use in development. If it starts several programs, find the foreground command for each one. Parcela can then show which program failed and keep the others running where possible.
+Start with the command you already use in development. Parcela runs it, gives it a port and waits until it answers.
+
+## Start with one server
+
+For a single service, let Parcela propose the `parcela.yaml`. Replace `bin/web` with your own command.
+
+```sh
+parcela init --command 'bin/web --host 127.0.0.1 --port "$PORT"'
+```
+
+Check the proposed health path, then repeat with `--write` to create the file. To review an existing file, run `parcela init` on its own.
 
 ## Services and setup
+
+If your command starts several programs, give each one its own [service](/docs/configuration#services). Parcela can then show which one failed and keep the others running where possible.
 
 Suppose `bin/dev` starts a Rails server and a CSS watcher. Declare them separately in `parcela.yaml`. The example uses the app's existing `/up` check.
 
@@ -22,16 +34,6 @@ hooks:
 ```
 
 Check which database `db:prepare` targets before launching. If the app has a first-run script, put it under `hooks.setup`. Make sure it exits after preparing data. A script that starts its own server can keep the hook from finishing.
-
-## Start with one server
-
-For a single service you can preview the file in the terminal. Replace `bin/web` with your own command.
-
-```sh
-parcela init --command 'bin/web --host 127.0.0.1 --port "$PORT"'
-```
-
-Check the proposed health path. Repeat with `--write` to create a missing file. Use `parcela init` to review an existing one. For several processes, edit the [service definitions](/docs/configuration#services) directly.
 
 ## Bind the assigned port
 

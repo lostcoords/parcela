@@ -45,22 +45,22 @@ Here `bin/web` and the other commands stand for your project's own programs. The
 | `command` | Runs a shell command from the checkout. Keep the server in the foreground. |
 | `working_dir` | Changes the command's working directory to a folder inside the checkout. |
 | `http.healthcheck` | Requests this path and waits for an HTTP 2xx response. Each HTTP service binds to its own `127.0.0.1:$PORT`. |
-| `http.subdomain` | Distinguishes another HTTP service, such as `api`. Leave it out for the main service. Wildcard routes are unsupported. |
+| `http.subdomain` | Distinguishes another HTTP service, such as `api`. Leave it out for the main service, which gets the checkout's main address. Each other HTTP service needs its own subdomain. Wildcard routes are unsupported. |
 | `healthcheck` | Runs a shell check for a service without `http`. Exit with zero when ready. |
 | `depends_on` | Waits for the named services to be ready before running this command. |
 | `env` | Adds variables for this service. Top-level `env` also reaches hooks. |
 | `stop` | Runs a cleanup command for effects outside the child process tree. Check what it stops before using it. |
 | `compose` | Selects the [Linux Compose dependency](#compose) in place of a command. |
 
-Set `readiness_timeout_seconds` at the top level to change the startup limit. The default is 60 seconds. Hook execution has separate timing. Raising the limit won't fix a server that binds the wrong address.
+Set `readiness_timeout_seconds` at the top level to change the startup limit. The default is 60 seconds and the maximum is 86400. Hook execution has separate timing. Raising the limit won't fix a server that binds the wrong address.
 
 ## Hooks
 
-A hook takes a `command` and can declare `depends_on`. For example, a migration can wait for a local database to become ready.
+Each hook takes a `command`. `setup` and `prestart` can also declare `depends_on`, so a migration can wait for a local database to become ready.
 
 - `setup` prepares fresh workspace data. After it succeeds, a normal restart skips it.
 - `prestart` runs before each new launch. Make it safe to repeat.
-- `teardown` is a [final action](/docs/worktrees#retire-a-checkout) the owner approves separately in the local dashboard. Starting, stopping and retiring a checkout never trigger it automatically.
+- `teardown` is a [final action](/docs/worktrees#retire-a-checkout) the owner approves separately in the local dashboard. Starting, stopping and retiring a checkout never trigger it automatically. It runs after every service has stopped, so it can't use `depends_on`. Projects with a [Compose dependency](#compose) can't run one.
 
 A service's `stop` command is different. It runs during shutdown. Use it only when that service started something the run supervisor can't stop directly.
 
@@ -74,13 +74,18 @@ Use `$NAME` in shell commands and `${NAME}` in YAML `env` values. If a reference
 | `PARCELA_HOSTNAME` | The assigned local hostname for the HTTP service. |
 | `PARCELA_URL` | The local HTTPS origin. Workers use the main HTTP service's origin when present. |
 | `PARCELA_SERVICE_API_URL` | The local URL of a service named `api`. Use `_HOSTNAME` or `_PORT` for its host or backend port. |
+| `HOST` | Always `127.0.0.1`. |
 | `PARCELA_DATA_DIR` | The persistent directory reserved for this workspace. |
+| `PARCELA_RUNTIME_DIR` | The workspace's private directory. It contains `PARCELA_DATA_DIR`. |
+| `PARCELA_PRIMARY_DIR` | The repository's main checkout, or this directory if there isn't one. |
 | `PARCELA_PROJECT_ID` | The project identifier. |
 | `PARCELA_ENVIRONMENT_ID` | The workspace ID, stable across runs. |
 | `PARCELA_ENVIRONMENT_NAME` | A readable name. It can match another checkout's name. |
 | `PARCELA_ROLE` | The workspace role, such as `preview`. |
 | `PARCELA_CANDIDATE_HOSTS` | Comma-separated hostnames that a future share might use. |
 | `PARCELA_CANDIDATE_ORIGINS` | The corresponding origins. A candidate doesn't mean a share is active. |
+
+Parcela sets `HOST`, `PORT`, `COMPOSE_PROJECT_NAME` and every name that starts with `PARCELA_`. You can't define them under `env`.
 
 For an extra listener, declare `ports: [cache]` at the top level. The command gets `PARCELA_PORT_CACHE`. Your program still has to bind the port. An extra port doesn't get an HTTPS route.
 
@@ -110,13 +115,13 @@ Run `parcela init --inputs`. This registers the checkout without launching it an
 }
 ```
 
-Replace `/opt/dev/bin` with the actual tools directory. A string is literal, so `$PATH` inside this file won't expand. A null value removes the variable. The file can hold up to 128 names in 32 KiB.
+Replace `/opt/dev/bin` with the actual tools directory. A string is literal, so `$PATH` inside this file won't expand. A null value removes the variable. The file can hold up to 128 names in 32 KiB. It can't set the names Parcela reserves for `env`, or `HOME`, `TMPDIR`, `XDG_CACHE_HOME` and `PWD`.
 
 Every command you approve can use these values. A command can also print them to a log. Review each checkout before adding credentials. Stop and start the app to pick up changes.
 
 ## Data
 
-The optional `data` section lists paths relative to `PARCELA_DATA_DIR`. List regular files or directories under `files`. List SQLite databases separately under `sqlite`. [Save and restore a snapshot](/docs/worktrees#reproduce-a-test-dataset) from the local dashboard.
+The optional `data` section lists paths relative to `PARCELA_DATA_DIR`. List regular files or directories under `files`. List SQLite databases separately under `sqlite`, without their `-wal`, `-shm` or `-journal` files. Paths can't overlap or point at credentials such as `.env` files and private keys. [Save and restore a snapshot](/docs/worktrees#reproduce-a-test-dataset) from the local dashboard.
 
 External databases need their own isolation and backup policy. [Check the connection target](/docs/frameworks#separate-data) before running a second checkout.
 

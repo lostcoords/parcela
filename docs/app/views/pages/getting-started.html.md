@@ -6,9 +6,9 @@ This guide uses the native Linux pilot. You'll need a checkout and the tools you
 
 Already paired with a server? Open your bookmark in the paired browser profile and [find your checkout in the dashboard](/docs/dashboard#find-your-checkout). You can [pair another browser or recover your bookmark](/docs/shared-machines#pair-a-browser-over-ssh) over SSH.
 
-## Install it by hand
+## Check your installation
 
-If you manage this machine, follow the [installation guide](/docs/installation). Otherwise, ask the administrator to enroll your operating system account. Sign in again to pick up the new permissions.
+Parcela is installed once per machine. If that's your job, follow the [installation guide](/docs/installation). Otherwise, ask the administrator to enroll your operating system account, then sign in again to pick up the new permissions.
 
 In your usual terminal, check the version and account.
 
@@ -17,7 +17,7 @@ parcela --version
 parcela doctor
 ```
 
-Check your login and the HTTPS port. Your user service may be stopped before the first run. [Check certificate trust before opening the app](#open-the-https-address).
+The report should start with **Ready** and show your login and the HTTPS port. Your user service is the background process that runs your apps. Before the first run it may say `starts on demand`. [Check certificate trust before opening the app](#open-the-https-address).
 
 ## Review the project
 
@@ -27,7 +27,7 @@ Open the checkout in your terminal. If there's no `parcela.yaml` yet, [configure
 parcela init
 ```
 
-With an existing `parcela.yaml`, this shows the commands, readiness checks and variable names without starting services or reading private inputs. Review the hooks too. A setup script may create a database or contact an external service.
+This shows the commands, readiness checks and variable names in `parcela.yaml`. It doesn't start anything or read private inputs. Review the hooks too, because a setup script may create a database or contact an external service.
 
 Select the runtime you normally use in this terminal. When you start the app, Parcela remembers this checkout's [tool directories](/docs/configuration#how-parcela-finds-tools) for the dashboard. Give the app any required secrets through [private inputs](/docs/configuration#private-inputs).
 
@@ -37,7 +37,19 @@ Select the runtime you normally use in this terminal. When you start the app, Pa
 parcela up
 ```
 
-Parcela waits for readiness and prints the local HTTPS addresses. When your shell prompt reappears, you can close the terminal. Your app keeps running. Copy the exact address from the output. A typical address looks like `https://shop-k4h7nv2q5z.localhost:1443`.
+Parcela waits until the app is ready, then prints its address.
+
+```text
+shop  ● Ready
+  ~/code/shop
+
+  Service  Status     Local URL
+  web      ● Running  https://shop-k4h7nv2q5z.localhost:1443
+```
+
+When your shell prompt reappears, you can close the terminal. The app keeps running in the background. Use the address from your own output, since the part after the name is different for every checkout.
+
+If the start fails, run `parcela logs` to see what the service printed.
 
 ## Open the HTTPS address
 

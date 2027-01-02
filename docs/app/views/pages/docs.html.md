@@ -1,6 +1,6 @@
 # Documentation
 
-Run two checkouts side by side, each at its own local HTTPS address.
+Run two checkouts of a project side by side, each at its own local HTTPS address. A checkout is a folder with one version of your code, such as a Git worktree or a jj workspace.
 
 ## Start an app
 

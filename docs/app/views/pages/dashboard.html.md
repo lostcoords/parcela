@@ -2,13 +2,15 @@
 
 Open an app, read its logs or restart one service while the rest of the project keeps running.
 
-Open your bookmark in the browser profile you used to sign in. For a new local session, run this command in a private terminal on the computer running the app.
+Run this command in a private terminal on the computer running the app.
 
 ```sh
 parcela ui
 ```
 
 Choose `l` if prompted. Open the one-use link on that computer. It signs you in as the account that requested it. Keep it private.
+
+If you already paired this browser with a remote machine, open the address you bookmarked in the same browser profile.
 
 A `.localhost` link only works on the server. To manage a project from a different computer, [use the private dashboard](#use-a-different-computer) if your administrator has enabled it.
 

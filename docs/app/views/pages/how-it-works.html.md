@@ -1,6 +1,6 @@
 # How it works
 
-Start two worktrees and each server can listen on a different port. The browser uses one HTTPS port for both. The hostname selects the checkout.
+Two copies of an app can't listen on the same port. Parcela gives each server its own port behind the scenes and one fixed HTTPS address to open. The browser always uses the same port, and the hostname selects the checkout.
 
 ## The pieces
 

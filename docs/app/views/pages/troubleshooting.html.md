@@ -63,7 +63,7 @@ Fix the failed command or its dependencies, then choose **Restart** for that ser
 
 If `release_pending` is true, check the current run ID. Choose **Finish stop** or use `parcela -w "$WORKSPACE" down --if-run "$RUN"`. A different run ID means the app has restarted. Recheck it before doing anything else.
 
-If `cleanup_uncertain` appears, inspect the saved run and logs. Avoid deleting locks or killing a process by name. A new process may already be using that port.
+If an error starts with `cleanup_uncertain`, inspect the saved run and logs. Avoid deleting locks or killing a process by name. A new process may already be using that port.
 
 ## An old stop is still pending
 
@@ -79,7 +79,7 @@ The command records your decision. It won't replay the uncertain service command
 
 ## A checkout moved or has older data
 
-Use [reconnect](/docs/worktrees#move-a-checkout) for the original directory. If you see `retained_data`, inspect the earlier paths, volumes and setup effects before approving a new start. An empty folder at a familiar path can be a different checkout.
+Use [reconnect](/docs/worktrees#move-a-checkout) for the original directory. If an error starts with `retained_data`, inspect the earlier paths, volumes and setup effects before approving a new start. An empty folder at a familiar path can be a different checkout.
 
 If `retirement_pending` appears, review **Finish retirement** in the local dashboard. Verify the reserved names and any final hook result first.
 
