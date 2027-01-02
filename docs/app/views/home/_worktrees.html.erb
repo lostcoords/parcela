@@ -1,30 +1,25 @@
-<section class="home-section worktrees" aria-labelledby="worktrees">
-  <div class="chapter">
-    <%= section_heading "worktrees", "Keep your app running." %>
-    <p>Try a fix in a second Git worktree or jj workspace. Restart its app while the first keeps running.</p>
-    <%= link_to "/docs/worktrees" do %>Run two checkouts <%= home_icon "arrow-right" %><% end %>
+<section class="scene" aria-labelledby="worktrees" data-home-story-target="scene" data-lc-in-view-watch>
+  <div class="scene-pin">
+    <%= render "home/blocks", kind: "ground" %>
+    <div class="chapter">
+      <%= section_heading "worktrees", "Keep your", "app running." %>
+      <p>Try a fix in a second Git worktree or jj workspace. Restart its app while the first keeps running.</p>
+      <ol class="steps">
+        <% { "create review" => "In your project folder, create a second checkout.",
+             "init" => "In the new folder, review the commands and hooks.",
+             "up" => "Start the app and open the HTTPS address Parcela prints." }.each do |command, text| %>
+          <% id = "#{command.parameterize}-example" %>
+          <li>
+            <span><%= text %></span>
+            <div>
+              <code id="<%= id %>">parcela <%= command %></code>
+              <%= lc_copy_button "Copy parcela #{command}", source: id, icon_only: true, size: :sm %>
+            </div>
+          </li>
+        <% end %>
+      </ol>
+      <%= link_to "/docs/worktrees" do %>Run two checkouts <%= home_icon "arrow-right" %><% end %>
+    </div>
+    <%= checkout_scene %>
   </div>
-  <ol class="run-steps">
-    <li>
-      <span>In your project folder, create a second checkout.</span>
-      <div>
-        <code id="review-example">parcela create review</code>
-        <%= lc_copy_button "Copy parcela create review", source: "review-example", icon_only: true, size: :sm %>
-      </div>
-    </li>
-    <li>
-      <span>In the new folder, review the commands and hooks.</span>
-      <div>
-        <code id="inspect-example">parcela init</code>
-        <%= lc_copy_button "Copy parcela init", source: "inspect-example", icon_only: true, size: :sm %>
-      </div>
-    </li>
-    <li>
-      <span>Start the app and open the HTTPS address Parcela prints.</span>
-      <div>
-        <code id="up-example">parcela up</code>
-        <%= lc_copy_button "Copy parcela up", source: "up-example", icon_only: true, size: :sm %>
-      </div>
-    </li>
-  </ol>
 </section>

@@ -1,0 +1,15 @@
+<%# The screens ParcelScene prints with. Keep this rendered: patterns in a hidden element don't paint.
+    Each tile is one row of dots, and a swell travels along it. %>
+<svg width="0" height="0" class="absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <% { light: [0.7, 1.15], medium: [1.15, 1.7], dark: [1.15, 0.7] }.each do |name, (rest, swell)| %>
+      <% paper, ink = name == :dark ? %w[parcela-brand background] : %w[background parcela-brand] %>
+      <pattern id="halftone-<%= name %>" class="halftone" width="60" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="60" height="5" fill="var(--<%= paper %>)"/>
+        <% 12.times do |dot| %>
+          <circle cx="<%= dot * 5 + 2.5 %>" cy="2.5" r="<%= rest %>" fill="var(--<%= ink %>)" style="--dot:<%= dot %>;--rest:<%= rest %>px;--swell:<%= swell %>px"/>
+        <% end %>
+      </pattern>
+    <% end %>
+  </defs>
+</svg>

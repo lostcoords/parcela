@@ -38,5 +38,10 @@ module Site
     end
 
     config.middleware.insert_before 0, Downloads
+
+    config.lostcoords_ui.allow = {
+      "views:app/assets/stylesheets/home.css:restyle:.underlined[data-lc-in-view]::after" =>
+        "The pen stroke is the site's own element. It reads the in-view marker to draw itself."
+    }
   end
 end

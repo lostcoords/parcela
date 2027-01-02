@@ -1,25 +1,29 @@
-<section class="home-section features" aria-labelledby="features">
-  <div class="chapter">
-    <%= section_heading "features", "Run the whole app." %>
-    <p>Put your usual commands in <code>parcela.yaml</code>. Parcela assigns a port to each web server. Here the jobs worker waits for the API to pass its health check.</p>
-    <%= link_to "/docs/configuration" do %>Configure services <%= home_icon "arrow-right" %><% end %>
-  </div>
-  <figure class="manifest">
-    <figcaption><%= home_icon "code-bracket" %> parcela.yaml</figcaption>
-    <pre><code><b>version</b>: 1
+<section class="scene scene--mirrored" aria-labelledby="features" data-home-story-target="scene" data-lc-in-view-watch>
+  <div class="scene-pin">
+    <%= render "home/blocks", kind: "ground" %>
+    <div class="chapter">
+      <%= section_heading "features", "Run the", "whole app." %>
+      <p>Put your usual commands in <code>parcela.yaml</code>. Parcela assigns a port to each web server. Here the jobs worker waits for the API to pass its health check.</p>
+      <figure class="manifest">
+        <figcaption><%= home_icon "code-bracket" %> parcela.yaml</figcaption>
+        <pre><code><b>version</b>: 1
 <b>project</b>: shop
 <b>services</b>:
-  <b>web</b>:
+<span>  <b>web</b>:
     command: bin/web "$PORT"
     http:
       healthcheck: /up
-  <b>api</b>:
+</span><span>  <b>api</b>:
     command: bin/api "$PORT"
     http:
       subdomain: api
       healthcheck: /health
-  <b>jobs</b>:
+</span><span>  <b>jobs</b>:
     command: bin/jobs
-    depends_on: [api]</code></pre>
-  </figure>
+    depends_on: [api]</span></code></pre>
+      </figure>
+      <%= link_to "/docs/configuration" do %>Configure services <%= home_icon "arrow-right" %><% end %>
+    </div>
+    <%= services_scene %>
+  </div>
 </section>

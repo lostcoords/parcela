@@ -118,6 +118,14 @@ Copyright 2018 The Manrope Project Authors (https://github.com/googlefonts/manro
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below.
 
+Geist font, variable Latin WOFF2, copied from the Parcela dashboard
+https://github.com/vercel/geist-font
+
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below.
+
 M PLUS Rounded 1c font (Medium, ExtraBold), used in social cards
 https://github.com/google/fonts/tree/main/ofl/mplusrounded1c
 

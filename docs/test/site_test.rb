@@ -123,7 +123,7 @@ class SiteTest < ActiveSupport::TestCase
     assert_equal 1, heading.css('.hero-harness[data-state="current"]').size
     assert page.at_css('.hero a[href="/docs/getting-started"]')
     assert page.at_css('.cta a[href="/docs/installation"]')
-    assert_equal "parcela create review", page.at_css("#review-example").text
+    assert_equal "parcela create review", page.at_css("#create-review-example").text
     assert page.at_css('footer img[src*="parcela-terrain"][loading="lazy"][alt=""]')
   end
 

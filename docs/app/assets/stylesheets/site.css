@@ -21,6 +21,13 @@
   src: url("JetBrainsMono-SemiBold.woff2") format("woff2");
 }
 
+@font-face {
+  font-family: "Geist";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("Geist-Latin.woff2") format("woff2");
+}
+
 html {
   background-color: var(--background);
 }
@@ -139,9 +146,9 @@ html {
   margin-block-start: 0;
 }
 
+/* The top of the picture is empty sky, so the call to action above overlaps it. */
 .footer-landscape {
-  max-width: 90rem;
-  margin-inline: auto;
+  margin-top: clamp(-18rem, -12vw, -2.5rem);
   overflow: clip;
 }
 
@@ -149,6 +156,9 @@ html {
   display: block;
   width: 100%;
   height: auto;
+  min-height: 13rem;
+  object-fit: cover;
+  object-position: 80% 100%;
   translate: 0 var(--parcela-offset, 0px);
 }
 

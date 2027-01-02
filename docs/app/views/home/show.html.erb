@@ -1,5 +1,6 @@
 <% content_for :stylesheets, "home" %>
-<main id="main" class="home" data-controller="home-motion">
+<main id="main" class="home" data-controller="home-motion home-story">
+  <%= render "home/halftones" %>
   <%= render "home/hero" %>
   <div class="home-content">
     <%= render "home/worktrees" %>

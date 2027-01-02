@@ -1,0 +1,36 @@
+<%# The dashboard's Projects page with example data. Keep it in step with src/machine/account/dashboard. %>
+<% checkouts = HomeHelper::DASHBOARD_PROJECTS.values.flatten %>
+<% running, stopped = checkouts.partition { it[:running] } %>
+<div class="dash" data-controller="home-dashboard">
+  <div class="dash-rail" aria-hidden="true">
+    <strong><%= image_tag "logo.svg", alt: "", width: 26, height: 26 %> Parcela</strong>
+    <% HomeHelper::DASHBOARD_PAGES.each_with_index do |(page, icon), index| %>
+      <span class="dash-link<%= " dash-link--current" if index.zero? %>"><%= home_icon icon %> <%= page %></span>
+    <% end %>
+    <p>Your projects</p>
+    <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>
+      <span class="dash-link"><%= project_mark(project) %> <%= project %> <small><%= rows.size %></small></span>
+    <% end %>
+    <span class="dash-edge"><i></i> HTTPS edge <code>:1443</code></span>
+  </div>
+  <div class="dash-main">
+    <div class="dash-head" aria-hidden="true">
+      <strong>Projects</strong>
+      <span class="dash-search"><%= home_icon "magnifying-glass" %> Find a checkout or URL <kbd>/</kbd></span>
+    </div>
+    <p class="dash-filters">
+      <span>All <b><%= checkouts.size %></b></span>
+      <span class="dash-filter--ready">Ready <b data-home-dashboard-target="ready"><%= running.size %></b></span>
+      <span>Stopped <b data-home-dashboard-target="stopped"><%= stopped.size %></b></span>
+    </p>
+    <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>
+      <div class="dash-project">
+        <p class="dash-project-name"><%= project_mark(project) %> <%= project %> <b><%= rows.size %></b></p>
+        <% rows.each do |row| %>
+          <%= render "home/checkout", **row %>
+        <% end %>
+      </div>
+    <% end %>
+    <p class="sr-only" role="status" data-home-dashboard-target="status"></p>
+  </div>
+</div>

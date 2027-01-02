@@ -2,31 +2,20 @@ import { Controller } from "@hotwired/stimulus"
 import { prefersReducedMotion } from "lostcoords/ui/helpers/viewport"
 
 export default class extends Controller {
-  static targets = ["item", "control"]
+  static targets = ["item"]
 
   connect() {
     this.index = this.itemTargets.findIndex(item => item.dataset.state === "current")
-    this.controlTarget.hidden = false
-    this.start()
+    this.timer = setInterval(() => this.advance(), 2800)
   }
 
   disconnect() {
     clearInterval(this.timer)
   }
 
-  toggle() {
-    const paused = this.controlTarget.getAttribute("aria-pressed") !== "true"
-    this.controlTarget.setAttribute("aria-pressed", String(paused))
-    clearInterval(this.timer)
-    if (!paused) this.start()
-  }
-
-  start() {
-    this.timer = setInterval(() => this.advance(), 2800)
-  }
-
   advance() {
-    if (prefersReducedMotion() || document.hidden) return
+    // Pointing at the title holds the current name.
+    if (prefersReducedMotion() || document.hidden || this.element.matches(":hover")) return
 
     const items = this.itemTargets
     const previous = items[this.index]

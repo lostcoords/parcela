@@ -1,8 +1,16 @@
-<section class="home-section sharing" aria-labelledby="sharing">
-  <div class="chapter">
-    <%= section_heading "sharing", "Try it on your phone." %>
-    <p>If sharing is enabled, share one service over LAN or Tailscale. Open the link on your phone and use the code to approve the request in the dashboard.</p>
-    <%= link_to "/docs/sharing" do %>Share a service <%= home_icon "arrow-right" %><% end %>
+<section class="scene" aria-labelledby="sharing" data-home-story-target="scene" data-lc-in-view-watch>
+  <div class="scene-pin">
+    <%= render "home/blocks", kind: "ground" %>
+    <div class="chapter">
+      <%= section_heading "sharing", "Try it", "on your phone." %>
+      <p>If sharing is enabled, share one service over LAN or Tailscale. You approve each browser that asks to open it.</p>
+      <ol class="steps">
+        <li><span>Open the shared link on your phone and request access.</span></li>
+        <li><span>Check that both screens show the same code.</span></li>
+        <li><span>Approve the browser, and the app opens.</span></li>
+      </ol>
+      <%= link_to "/docs/sharing" do %>Share a service <%= home_icon "arrow-right" %><% end %>
+    </div>
+    <%= sharing_scene %>
   </div>
-  <%= render "home/devices" %>
 </section>

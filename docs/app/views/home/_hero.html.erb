@@ -5,18 +5,12 @@
         Parallel Git worktrees <span class="sr-only">for coding agents</span>
         <span class="hero-harnesses" aria-hidden="true">
           <% HomeHelper::AGENT_NAMES.each_with_index do |name, index| %>
-            <%= tag.span class: "hero-harness", data: { home_rotator_target: "item", state: ("current" if index.zero?) } do %>
-              <span class="hero-harness-prefix">for</span> <%= agent_mark(name) %><%= name %>
+            <%= tag.span class: "hero-harness", style: "--harness: #{Brands.find(name).fetch(:brand)}", data: { home_rotator_target: "item", state: ("current" if index.zero?) } do %>
+              <span class="hero-harness-prefix">for</span> <%= agent_mark(name) %><span class="underlined"><%= name %></span>
             <% end %>
           <% end %>
         </span>
       </h1>
-      <%= lc_icon_button "Pause agent rotation", variant: :ghost, size: :md, hidden: true,
-            class: "hero-rotation-control", aria: { pressed: false },
-            data: { home_rotator_target: "control", action: "home-rotator#toggle" } do %>
-        <%= home_icon "pause" %>
-        <%= home_icon "play" %>
-      <% end %>
     </div>
     <div class="hero-actions">
       <%= lc_button_link_to "Get started", "/docs/getting-started", size: :lg, icon: "arrow-right", icon_position: :end, data: { umami_event: "get-started", umami_event_place: "hero" } %>
@@ -31,51 +25,9 @@
   </div>
   <figure class="demo">
     <%= render "home/blocks" %>
-    <div class="project-window">
-      <div class="project-sidebar" aria-hidden="true">
-        <strong><%= image_tag "logo.svg", alt: "", width: 26, height: 26 %> Parcela</strong>
-        <span class="selected"><%= home_icon "folder-open" %> Projects</span>
-        <span><%= home_icon "server-stack" %> Services</span>
-        <span><%= home_icon "globe-alt" %> Browser access</span>
-        <span><%= home_icon "exclamation-triangle" %> Issues</span>
-        <span><%= home_icon "adjustments-horizontal" %> Settings</span>
-      </div>
-      <div class="project-main">
-        <div class="project-title">
-          <span>Projects</span><%= home_icon "chevron-right" %><strong>shop</strong>
-        </div>
-        <%= lc_tabs id: "shop-checkout", label: "Example worktree", class: "project-tabs", list_attributes: { class: "project-switcher" } do |tabs| %>
-          <% HomeHelper::SHOP_PREVIEWS.each do |branch, (web, api)| %>
-            <% tabs.panel branch do %>
-              <div class="branch-preview">
-                <div class="project-checkout">
-                  <strong><%= branch %></strong>
-                  <span>~/shop/<%= branch %></span>
-                  <b class="ready">Ready</b>
-                </div>
-                <dl>
-                  <% { "web" => web, "api" => api, "jobs" => nil }.each do |name, host| %>
-                    <div class="project-service">
-                      <dt><%= home_icon(host ? "globe-alt" : "command-line") %><%= name %></dt>
-                      <dd>
-                        <% if host %>
-                          <code><%= host %>.localhost:1443</code>
-                        <% else %>
-                          Background worker
-                        <% end %>
-                      </dd>
-                      <dd class="ready"><%= host ? "Ready" : "Running" %></dd>
-                    </div>
-                  <% end %>
-                </dl>
-              </div>
-            <% end %>
-          <% end %>
-        <% end %>
-      </div>
-    </div>
+    <%= render "home/dashboard" %>
     <figcaption>
-      <span>Switch between main and gallery to see their local URLs.</span>
+      <span>Try it: start search-fix and it gets its own address.</span>
       <%= link_to "/docs/dashboard" do %>Use the dashboard <%= home_icon "arrow-right" %><% end %>
     </figcaption>
   </figure>

@@ -41,7 +41,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
       if (await heading.count()) {
         const lines = await heading.evaluate(el => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight));
         assert.ok(lines < 3.1, `Hero wraps at ${width}px`);
-        for (const sample of await page.locator('.project-window:visible, .branch-preview:visible, .hero a:visible').all()) {
+        for (const sample of await page.locator('.dash:visible, .dash-checkout:visible, .hero a:visible').all()) {
           assert.ok(await sample.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
             `Example clipped at ${width}px in ${await sample.getAttribute('class')}`);
         }
@@ -72,7 +72,6 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
       getComputedStyle(document.querySelector('[data-slot=app-header-glass]')).opacity === value, opacity);
   }
   assert.ok(await page.locator('.hero-harness[data-state="current"]').getByText('Codex').isVisible());
-  assert.equal(await page.getByRole('button', { name: 'Pause agent rotation' }).count(), 0);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const width of [1360, 320]) {
     await page.setViewportSize({ width, height: 850 });
@@ -91,10 +90,6 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   }
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const worktree = page.getByRole('tablist', { name: 'Example worktree' });
-  await worktree.getByRole('tab', { name: 'main', exact: true }).press('ArrowRight');
-  await page.locator('.branch-preview:visible').getByText('gallery-shop-p3v6wc4m7h.localhost:1443', { exact: true }).waitFor();
-  await page.locator('.branch-preview:visible').getByText('api-gallery-shop-b5w3mg36n4.localhost:1443', { exact: true }).waitFor();
   await checkWidths();
   await page.getByRole('button', { name: 'Copy parcela create review' }).click();
   await page.waitForFunction(() => window.copied === 'parcela create review' && window.copyEvent === window.copied);
@@ -161,18 +156,33 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   motionPage.on('pageerror', error => errors.push(error.message));
   await motionPage.route('**/*', serveBuild);
   await motionPage.goto('https://parcela.run/');
-  const terrain = motionPage.locator('[data-home-motion-target="blocks"]');
+  const scene = motionPage.locator('.scene').first();
+  const risen = () => scene.locator('.tween-rise').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).f);
+  const dots = async () => (await motionPage.screenshot({ clip: { x: 0, y: 200, width: 100, height: 600 } })).toString('base64');
   await motionPage.waitForFunction(() => document.documentElement.classList.contains('lenis'));
   await motionPage.mouse.move(700, 450);
   await motionPage.mouse.wheel(0, 340);
   await motionPage.waitForFunction(() => scrollY > 200);
-  assert.ok(await terrain.evaluate(el => parseFloat(el.style.getPropertyValue('--drift')) > 0));
+  const printed = await dots();
+  await motionPage.waitForTimeout(200);
+  assert.notEqual(await dots(), printed, 'The hero dots move');
+  assert.ok(await risen() > 50, 'The second app waits below the ground');
+  await motionPage.waitForFunction(() => !document.documentElement.classList.contains('lenis-scrolling'));
+  await motionPage.evaluate(() => {
+    const { top, height } = document.querySelector('.scene').getBoundingClientRect();
+    window.scrollTo({ top: scrollY + top + height - innerHeight, behavior: 'instant' });
+  });
+  await motionPage.waitForFunction(() => document.querySelector('.scene').dataset.step === '3');
+  assert.equal(await risen(), 0, 'The second app stands at the end of its scene');
+  assert.ok(await scene.locator('.scene-pin').evaluate(el => Math.abs(el.getBoundingClientRect().top) < 2), 'The scene stays pinned');
   await motionPage.mouse.wheel(0, 500);
   await motionPage.keyboard.press('End');
   await motionPage.waitForFunction(() => Math.abs(scrollY - (document.documentElement.scrollHeight - innerHeight)) < 2);
   await motionPage.emulateMedia({ reducedMotion: 'reduce' });
-  const movingPanel = terrain.locator('.parcel span').first();
-  assert.equal(await movingPanel.evaluate(el => getComputedStyle(el).translate), 'none');
+  await motionPage.evaluate(() => window.dispatchEvent(new Event('scroll')));
+  await motionPage.waitForFunction(() => !document.querySelector('.scene .parcel-scene').style.getPropertyValue('--progress'));
+  assert.equal(await risen(), 0, 'Without motion every scene is complete');
+  assert.equal(await scene.locator('.scene-pin').evaluate(el => getComputedStyle(el).position), 'static');
   await motionPage.close();
   assert.deepEqual(errors, []);
 
@@ -218,25 +228,29 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
   await rotation.route('**/*', serveBuild);
   await rotation.clock.install();
   await rotation.goto('https://parcela.run/');
-  const pause = rotation.getByRole('button', { name: 'Pause agent rotation' });
   const activeHarness = rotation.locator('.hero-harness[data-state="current"]');
-  await pause.waitFor();
+  await activeHarness.waitFor();
   const heroBefore = await rotation.locator('.hero-heading').boundingBox();
   await rotation.clock.runFor(3000);
   assert.match(await activeHarness.textContent(), /Claude Code/);
-  await pause.press('Enter');
+  await rotation.locator('.hero-title').hover();
   await rotation.clock.runFor(3000);
-  assert.match(await activeHarness.textContent(), /Claude Code/);
-  assert.equal(await pause.getAttribute('aria-pressed'), 'true');
-  await pause.press('Enter');
+  assert.match(await activeHarness.textContent(), /Claude Code/, 'Pointing at the title holds the name');
+  await rotation.mouse.move(0, 0);
   for (const name of ['Cursor', 'Copilot', 'Gemini CLI', 'OpenCode', 'Codex']) {
     await rotation.clock.runFor(2800);
     assert.match(await activeHarness.textContent(), new RegExp(name));
     const bounds = await activeHarness.boundingBox();
-    const control = await pause.boundingBox();
-    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= control.x, `${name} fits beside the pause control`);
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, `${name} fits the phone`);
   }
   assert.equal((await rotation.locator('.hero-heading').boundingBox()).height, heroBefore.height);
+  const example = rotation.locator('.dash-checkout[data-name="search-fix"]');
+  await example.getByRole('button', { name: 'Start search-fix' }).click();
+  await example.getByText('Starting').waitFor();
+  await rotation.clock.runFor(1200);
+  assert.ok(await example.getByText('search-fix-shop-b5w3mg36n4.localhost:1443').isVisible());
+  await example.getByRole('button', { name: 'Stop search-fix' }).click();
+  assert.ok(await example.getByText('No live URL').isVisible());
   await rotation.close();
 
   const plain = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 320, height: 720 } });

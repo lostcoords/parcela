@@ -85,7 +85,9 @@ Run `seo/check` from the repository root to check the search inventory. Run `scr
 | `app/assets/stylesheets/highlight.css` | Rouge syntax colors |
 | `app/views/shared/` | Header, search, sidebar, page outline, pager and footer |
 
-Use `lc_code_block` for code with a copy button. The site loads `lostcoords/ui/helpers/core` for copy actions and lazy controllers. The full entry point includes Turbo, which the static site doesn't use. The first search loads MiniSearch and `/search.json`. The index has an entry for each guide and each H2 or H3 section. The landing page loads the local Lenis module for wheel smoothing and decorative parallax when reduced motion is off.
+Use `lc_code_block` for code with a copy button. The site loads `lostcoords/ui/helpers/core` for copy actions and lazy controllers. The full entry point includes Turbo, which the static site doesn't use. The first search loads MiniSearch and `/search.json`. The index has an entry for each guide and each H2 or H3 section. The landing page loads the local Lenis module for wheel smoothing and footer parallax when reduced motion is off.
+
+The landing page tells three scenes as you scroll. `home_story_controller.js` sets `--progress` and `data-step` on each `.scene`, and the CSS builds the drawing from them. On a large enough screen the scene stays pinned while it plays. Without JavaScript or with reduced motion every scene is complete and nothing pins. `home_terrain_controller.js` draws the halftone land behind the hero and the pinned scenes.
 
 After a lostcoords-ui upgrade, run `bin/rails g lostcoords_ui:agents`. Include the refreshed `AGENTS.md` with the lockfile and check search in a browser. The Rails suite checks the kit version.
 
@@ -99,7 +101,9 @@ bundle info --path lostcoords-ui
 
 These settings stay in the ignored `docs/.bundle` directory. To return to the pinned source, run `bundle config unset --local local.lostcoords-ui` and `bundle config unset --local disable_local_branch_check`.
 
-The site uses a light theme with the orange Parcela mark from the dashboard. The header and favicon render `app/assets/images/logo.svg`. The social cards use the same mark, and the Apple touch icon has a white background. The landing footer uses `app/assets/images/parcela-terrain.webp`.
+The site uses a light theme with the orange Parcela mark from the dashboard. The header and favicon render `app/assets/images/logo.svg`. The social cards use the same mark, and the Apple touch icon has a white background. The landing footer uses `app/assets/images/parcela-terrain.webp`. `app/models/parcel_scene.rb` draws the other parcels as SVG in the same halftone, and `app/helpers/parcel_helper.rb` lays out each scene.
+
+The preview in `app/views/home/_dashboard.html.erb` copies the dashboard's Projects page. Update it when that page changes.
 
 ## Check machine-readable pages
 
