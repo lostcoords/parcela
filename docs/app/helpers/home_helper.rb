@@ -1,11 +1,11 @@
 module HomeHelper
   AGENT_NAMES = ["Codex", "Claude Code", "Cursor", "Copilot", "Gemini CLI", "OpenCode"].freeze
-  DASHBOARD_PAGES = { "Projects" => "folder", "Services" => "server-stack", "Pull requests" => "arrows-right-left",
-                      "Browser access" => "window", "Issues" => "exclamation-circle", "Settings" => "adjustments-horizontal" }.freeze
+  DASHBOARD_PAGES = { "Projects" => "folder", "Services" => "server-stack", "Sharing" => "window",
+                      "Settings" => "adjustments-horizontal" }.freeze
   # Example checkouts for the dashboard preview. Each web service keeps its own name.
   DASHBOARD_PROJECTS = {
     "shop" => [
-      { name: "shop", role: "Primary", running: true, open: true,
+      { name: "shop", role: "Primary", running: true,
         services: { "web" => "shop-k4h7nv2q5z", "api" => "api-shop-j3wn64v5qz", "jobs" => nil } },
       { name: "gallery", role: "Preview", running: true, services: { "web" => "gallery-shop-p3v6wc4m7h" } },
       { name: "search-fix", role: "Preview", services: { "web" => "search-fix-shop-b5w3mg36n4" } }
@@ -38,6 +38,34 @@ module HomeHelper
 
   def project_mark(project)
     tag.span(home_icon(project == "shop" ? "cube" : "bolt"), class: "dash-mark dash-mark--#{project}")
+  end
+
+  # The dashboard draws a checkout as a plot with one building per service.
+  # Same projection as plot() in src/machine/account/dashboard/app.js.
+  def dashboard_plot(services)
+    side = Math.sqrt(services).ceil
+    size = 0.84 / side
+    buildings = Array.new(services) do |index|
+      x, y = [ index % side, index / side ].map { 0.08 + it * size + size * 0.14 }
+      [ x, y, x + size * 0.72, y + size * 0.72 ]
+    end
+    tag.svg(class: "dash-plot", viewBox: "4 10 88 74", "aria-hidden": true) do
+      safe_join([ plot_box(0, 0, 1, 1, -6, 0, "ground"),
+                  buildings.map { |corners| plot_box(*corners, 0, 0, "lot") },
+                  buildings.map { |corners| plot_box(*corners, 0, 22, "building") } ])
+    end
+  end
+
+  def plot_box(x0, y0, x1, y1, base, top, name)
+    faces = { left: [ [ x0, y1, top ], [ x1, y1, top ], [ x1, y1, base ], [ x0, y1, base ] ],
+              right: [ [ x1, y0, top ], [ x1, y1, top ], [ x1, y1, base ], [ x1, y0, base ] ],
+              top: [ [ x0, y0, top ], [ x1, y0, top ], [ x1, y1, top ], [ x0, y1, top ] ] }
+    tag.g(class: name) do
+      safe_join(faces.map do |face, corners|
+        points = corners.map { |x, y, z| "#{(48 + (x - y) * 42).round(1)},#{(34 + (x + y) * 21 - z).round(1)}" }
+        tag.polygon(class: face, points: points.join(" "))
+      end)
+    end
   end
 
   # The phrase that carries the title is printed in the brand color, with a pen stroke under it.

@@ -24,11 +24,20 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 ## Find your checkout
 
-In **Projects**, choose a project and expand a checkout to see its services. Startup hooks have a separate section. Use the footer to inspect the checkout or review its commands and data. Use **Checkout** to switch between folders, or choose **All checkouts** to compare them. In the project list, the service count beside a running checkout takes you straight to its services. Hover over an action icon or use Tab to see its label. The play and stop icons control the whole checkout.
+**Projects** shows each checkout as a plot of land with one building per service. Tall orange buildings are running, and dashed outlines are stopped. Anything that needs a decision is listed first, under **Needs attention**.
+
+Choose a checkout to open its page.
+
+- **Services** shows what is running, with each address, its logs and a restart button.
+- **Sharing** offers the available networks and lists visitors who want access.
+- **Commands & data** shows what Start will run and where the data lives.
+- **Details** has the IDs, ports and reserved names, and lets you remove the checkout.
+
+**Start** and **Stop** control the whole checkout. Your browser's Back button returns to the list as you left it.
 
 **Services** lists one row per service across active runs. Filter by status or press `/` and enter a service name, process ID or port. Check the **Checkout** column, then choose the project name in that row to open the checkout.
 
-For a web service, expand **Connection details** with the chevron in its row. You'll see the local URL, available sharing controls and any LAN or Tailscale address. A worker without an HTTP server has no URL.
+For a web service, open the chevron in its row. You'll see the local URL, available sharing controls and any LAN or Tailscale address. A worker without an HTTP server has no URL.
 
 To find a stopped checkout or an inactive address, search **Projects** by directory, hostname, workspace ID or run ID. Press `Esc` in the search box to clear the text.
 
@@ -37,25 +46,25 @@ To find a stopped checkout or an inactive address, search **Projects** by direct
 | You want to | Where to look |
 | --- | --- |
 | Open a local app | On the host, choose a linked port in **Services** to open the verified local HTTPS URL in a new tab. |
-| Find a checkout you haven't registered | In **Projects**, open **Checkouts**. Select a source in the same repository and choose **Browse checkouts**. |
-| Match a run to your terminal | Open **Technical details** for the workspace and run IDs. |
-| Find the first failure | In **Issues**, open the affected checkout. Check **Logs** for that service. |
-| Check an access request | In **Browser access**, compare the code with the person who asked to connect. |
+| Find a checkout you haven't registered | In **Projects**, choose **Add checkout**. Select a source in the same repository and choose **Browse checkouts**. |
+| Match a run to your terminal | Open the checkout's **Details** tab for the workspace and run IDs. |
+| Find the first failure | Under **Needs attention**, choose **Inspect**. Check **Logs** for that service. |
+| Check an access request | In **Sharing**, compare the code with the person who asked to connect. |
 | Check the HTTPS port or CA fingerprint | **Settings** shows machine policy and your account limits. |
 
 ## Add a checkout
 
 For a new project, open its directory in your usual terminal on the host. Run `parcela init` and review `parcela.yaml`. Run `parcela up` so later starts can find the tools on your PATH. Refresh **Projects** and choose the project name.
 
-To register a checkout without running its commands, use `parcela init --inputs`. You can find both commands under **Checkouts** in **Projects**.
+To register a checkout without running its commands, use `parcela init --inputs`. You can find both commands under **Add checkout**.
 
-For a project already in **Projects**, open **Checkouts**. Select the source folder and choose **New checkout**. Check the source path, the commit and the folder Parcela will create. Your pending edits stay in the original folder. You can also [register a checkout that already exists](/docs/worktrees#find-a-sibling).
+For a project already in **Projects**, choose **New checkout** beside its other checkouts. Select the source folder and choose **New checkout** again. Check the source path, the commit and the folder Parcela will create. Your pending edits stay in the original folder. You can also [register a checkout that already exists](/docs/worktrees#find-a-sibling).
 
 New checkouts stay stopped. Open **Start** to review the first run. If you use tools from your terminal, copy the start command for the new folder and run it on the host with those tools active. Each checkout has its own private inputs.
 
 ## Check what Start will run
 
-Choose **Start** and check the working directory and hooks under **Commands & data**. Those commands run with your permissions and may change files or reach an external database.
+Choose **Start** and check each command, its working directory and the hooks. You can read the same plan at any time under **Commands & data**. The commands run with your permissions and may change files or reach an external database.
 
 The confirmation lists variable names. Only the owner supplies [private values](/docs/configuration#private-inputs). If you change the file while the confirmation is open, review the new plan before starting.
 
@@ -79,13 +88,13 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 ## Share a service
 
-On a running service, choose **Share on LAN** or **Share on Tailscale** if your administrator enabled it. Review the address, audience and duration. The dashboard opens **Browser access** for the new share. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) in **Browser access**. **End sharing** closes that address and leaves the app running on the host.
+On a running checkout, open **Sharing** and choose **Share on LAN** or **Share on Tailscale** if your administrator enabled it. Review the address, audience and duration. The same tab then shows the new share. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
 
 ## Stop or retire
 
 **Stop** ends the run and its shares. The checkout keeps its local addresses for next time.
 
-For a stopped checkout, **Remove checkout** opens a review. **Remove from Parcela** gives up its registration and addresses while keeping the folder. If you also want to delete the folder, [review the separate deletion step](/docs/worktrees#retire-a-checkout). A final teardown command needs its own approval and can delete data.
+On a stopped checkout, **Remove checkout** under **Details** opens a review. **Remove from Parcela** gives up its registration and addresses while keeping the folder. If you also want to delete the folder, [review the separate deletion step](/docs/worktrees#retire-a-checkout). A final teardown command needs its own approval and can delete data.
 
 ## Use a different computer
 
@@ -93,7 +102,7 @@ Keep using your bookmark in the paired browser profile. If you lose it, run `ssh
 
 Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
 
-**Host only** marks a local URL you can open on the server. For a service shared over Tailscale, choose **Open shared app** under its project. Each app requires [separate access](/docs/sharing).
+**Host only** marks a local URL you can open on the server. For a service shared over Tailscale, choose **Open shared app** on its card. Each app requires [separate access](/docs/sharing).
 
 **Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 

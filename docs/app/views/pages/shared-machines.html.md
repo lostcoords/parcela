@@ -60,6 +60,6 @@ A pairing link opens the dashboard if the profile can still prove its approval. 
 
 ## Remove a device
 
-Use **Browser access** or list the account's paired devices with `parcela ui --devices`. On the server, use `parcela ui --revoke NODE` with the exact node ID. If revocation is pending while offline, repeat the command when the private channel reconnects.
+Open **Settings** and find the device under **Browsers**, or list the account's paired devices with `parcela ui --devices`. On the server, use `parcela ui --revoke NODE` with the exact node ID. If revocation is pending while offline, repeat the command when the private channel reconnects.
 
 For the device administrator, the [enrollment procedure](https://github.com/lostcoords/parcela/blob/main/specs/native-tailnet-enrollment.md) covers one-time keys and removal of the installation device.

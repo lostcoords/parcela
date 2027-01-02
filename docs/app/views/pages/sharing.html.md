@@ -10,7 +10,7 @@ Private sharing is optional in the Linux pilot. Check `parcela doctor` for the n
 
 A development server can expose source code or let a visitor change data. Use disposable inputs and only approve people you trust with the app's normal actions.
 
-In the [dashboard](/docs/dashboard), open **Projects** and select a checkout. Find the ready service you want to share and choose **Share on LAN** or **Share on Tailscale**. Review the address before confirming. After confirmation, **Browser access** shows publication status and visitor requests. Once a tailnet share is published, use **Open shared app** to start a request from your own browser.
+In the [dashboard](/docs/dashboard), open **Projects** and select a checkout. Choose its **Sharing** tab, find the service and choose **Share on LAN** or **Share on Tailscale**. Review the address before confirming. After confirmation, the same tab shows publication status and visitor requests. Once a tailnet share is published, use **Open shared app** to start a request from your own browser.
 
 From the terminal, run `parcela up` if needed. Use `parcela status` to find the service name. The examples use `web`. Run one sharing command for the network you intend to use.
 
@@ -45,14 +45,14 @@ Before sharing, run `parcela --json status` and check the service's `tailnet_can
 
 1. Run `parcela --json status`. Wait for the grant in `shares` to report `published`. An address that's still being verified isn't ready to send.
 2. Send that exact URL privately. The visitor opens it and chooses **Request access**.
-3. In `parcela ui`, open **Browser access**. Check the workspace, service and requesting device. Compare the code with the visitor through a channel you already trust.
+3. In `parcela ui`, open the checkout's **Sharing** tab. The **Sharing** page lists every shared app. Check the workspace, service and requesting device. Compare the code with the visitor through a channel you already trust.
 4. Approve the matching request. The visitor chooses **Open app** and signs in to the application if it asks.
 
 Copying the URL doesn't transfer an approval. Even a [paired dashboard browser](/docs/shared-machines#pair-a-browser-over-ssh) needs its own grant for the app.
 
 ## Check the response
 
-In **Projects**, find the shared service and choose **Manage access**. **Last app response** shows the latest status the app returned to that browser. A background request counts too. Ask the visitor to confirm the page they wanted actually opened.
+Open the checkout's **Sharing** tab. **Last app response** shows the latest status the app returned to that browser. A background request counts too. Ask the visitor to confirm the page they wanted actually opened.
 
 A 403 before approval can come from Parcela. If **Last app response** shows 403 after approval, check the app's host rules and sign-in requirements.
 
@@ -63,4 +63,4 @@ A 403 before approval can come from Parcela. If **Last app response** shows 403 
 - `parcela unshare` withdraws every grant on this run and keeps the app running locally.
 - `parcela down` ends the run.
 
-Each endpoint has one external audience at a time. Withdraw its grant before switching networks. Repeating a share keeps its original deadline. If withdrawal is still pending, check **Issues** before trying to reuse the address.
+Each endpoint has one external audience at a time. Withdraw its grant before switching networks. Repeating a share keeps its original deadline. If withdrawal is still pending, check **Needs attention** in **Projects** before trying to reuse the address.

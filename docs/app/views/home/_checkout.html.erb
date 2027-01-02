@@ -1,36 +1,25 @@
-<%# locals: (name:, role:, services:, running: false, open: false) %>
-<div class="dash-checkout" data-home-dashboard-target="checkout" data-name="<%= name %>" data-state="<%= running ? "ready" : "stopped" %>">
+<%# locals: (name:, role:, services:, running: false) %>
+<div class="dash-parcel" data-home-dashboard-target="checkout" data-name="<%= name %>" data-state="<%= running ? "ready" : "stopped" %>">
+  <%= dashboard_plot(services.size) %>
   <div class="dash-identity">
-    <p>
-      <strong><%= name %></strong>
-      <span class="dash-badge dash-when-ready">Ready</span>
-      <span class="dash-badge dash-when-starting">Starting</span>
-      <span class="dash-badge dash-when-stopped">Stopped</span>
-      <small><%= role %> · Git</small>
-    </p>
+    <strong><%= name %></strong>
     <code>~/code/<%= name %></code>
+    <span class="dash-badge dash-when-ready">Ready</span>
+    <span class="dash-badge dash-when-starting">Starting</span>
+    <span class="dash-badge dash-when-stopped">Stopped</span>
   </div>
   <p class="dash-url">
-    <% unless open %>
-      <code class="dash-when-ready"><%= home_icon "arrow-up-right" %><span><%= services.values.first %>.localhost:1443</span></code>
-    <% end %>
+    <code class="dash-when-ready"><%= services.values.first %>.localhost:1443 <%= home_icon "arrow-up-right" %></code>
     <span class="dash-when-starting">Waiting for the health check</span>
     <span class="dash-when-stopped">No live URL</span>
   </p>
-  <%= lc_icon_button "#{running ? "Stop" : "Start"} #{name}", variant: :outline, size: :sm, class: "dash-toggle",
-        data: { action: "home-dashboard#toggle" } do %>
-    <%= home_icon "play", class: "dash-when-stopped", variant: :solid %>
-    <%= home_icon "stop", class: "dash-when-running", variant: :solid %>
-  <% end %>
-  <% if open %>
-    <dl class="dash-services dash-when-ready">
-      <% services.each do |service, host| %>
-        <div>
-          <dt><%= service %></dt>
-          <dd class="dash-running">Running</dd>
-          <dd><% if host %><code>https://<%= host %>.localhost:1443</code><% else %>Background worker<% end %></dd>
-        </div>
-      <% end %>
-    </dl>
-  <% end %>
+  <div class="dash-foot">
+    <small class="dash-when-running"><%= pluralize(services.size, "service") %></small>
+    <small class="dash-when-stopped"><%= role %> · Git</small>
+    <%= lc_button variant: :outline, size: :sm, class: "dash-toggle", "aria-label": "#{running ? "Stop" : "Start"} #{name}",
+          data: { action: "home-dashboard#toggle" } do %>
+      <span class="dash-when-stopped"><%= home_icon "play", variant: :solid %> Start</span>
+      <span class="dash-when-running"><%= home_icon "stop", variant: :solid %> Stop</span>
+    <% end %>
+  </div>
 </div>

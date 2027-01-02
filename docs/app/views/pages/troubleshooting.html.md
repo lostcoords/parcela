@@ -85,6 +85,6 @@ If `retirement_pending` appears, review **Finish retirement** in the local dashb
 
 ## Sharing is unavailable
 
-Check the installation's network options with `parcela doctor`. The base build runs local apps only. In **Issues**, check whether the name is still being verified or a previous grant is still closing. See [visitor approval and withdrawal](/docs/sharing#approve-a-visitor).
+Check the installation's network options with `parcela doctor`. The base build runs local apps only. In the dashboard, check under **Needs attention** whether the name is still being verified or a previous grant is still closing. See [visitor approval and withdrawal](/docs/sharing#approve-a-visitor).
 
 For a reproducible problem, [report the symptom](/contact) with private values removed.

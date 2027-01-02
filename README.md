@@ -54,7 +54,7 @@ Start in the terminal where your usual tools work. Parcela remembers [eligible d
 
 ## Compare two checkouts
 
-In **Projects**, open **Checkouts**, choose the source folder and select **New checkout**. Review the folder and commit. Your edits stay in the original directory. The new checkout starts stopped.
+In **Projects**, choose **New checkout** and select the source folder. Review the folder and commit. Your edits stay in the original directory. The new checkout starts stopped.
 
 You can also run `parcela create signup` from your terminal. With jj, that command can record pending edits. Open the directory it prints, review the commands and give the new checkout its own [data settings](docs/app/views/pages/frameworks.html.md#separate-data). Run `parcela up` there to get a second address.
 

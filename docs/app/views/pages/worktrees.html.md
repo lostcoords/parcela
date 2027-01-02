@@ -13,13 +13,13 @@ parcela status --worktrees
 
 The first command shows what the project would run. The second lists the checkouts Git or jj knows about and any matching registrations. It doesn't start your user service, register a directory or snapshot working changes.
 
-In the [dashboard](/docs/dashboard), choose the project under **Projects**. Open **Checkouts**, select a source folder in the same repository and choose **Browse checkouts**.
+In the [dashboard](/docs/dashboard), choose **Add checkout** on **Projects**. Select a source folder in the same repository and choose **Browse checkouts**.
 
 You can register a checkout in a local or paired browser. Check the full path and revision before choosing **Register checkout**. Registration leaves the checkout stopped.
 
 ## Create a checkout
 
-In your local or paired dashboard, open **Checkouts** in **Projects**. Match the source folder, especially if several checkouts have the same name. Choose **New checkout**.
+In your local or paired dashboard, choose **New checkout** beside the project's other checkouts. Match the source folder, especially if several have the same name. Then choose **New checkout** again.
 
 | Repository | What Parcela creates |
 | --- | --- |
@@ -64,7 +64,7 @@ Review the [operating skill](/docs/operating-skill). In a trusted project, save 
 
 ## Reproduce a test dataset
 
-Declare the files and SQLite paths in [the data section](/docs/configuration#data). Stop the source workspace. In the local dashboard, open **Commands & data** and choose **Save snapshot**. Give the snapshot a unique name.
+Declare the files and SQLite paths in [the data section](/docs/configuration#data). Stop the source workspace. In the local dashboard, open the checkout's **Commands & data** tab and choose **Save snapshot**. Give the snapshot a unique name.
 
 Register a second checkout of the same project. Before its first start, review its data policy and choose **Restore snapshot**. Pick a snapshot from the list or enter its exact name. Check the source checkout, workspace ID and destination before confirming. A restore needs fresh storage. External databases and Docker volumes stay outside the snapshot.
 
@@ -84,7 +84,7 @@ For a break, use `parcela down`. For permanent cleanup, open the stopped checkou
 
 If the project has a final hook, read it first. **Review teardown** shows the exact command and data paths. **Run teardown** can permanently change or delete data. Save anything you need before approving it. Once activated, this registration can't start another run, even if the hook fails.
 
-For a stopped checkout, choose **Remove checkout**. Check the path, workspace ID and every address that will stop working.
+Open the **Details** tab of a stopped checkout and choose **Remove checkout**. Check the path, workspace ID and every address that will stop working.
 
 - **Remove from Parcela** releases the registration and its names. It keeps the folder and your edits. Registering that folder again gives it new addresses.
 - **Review folder deletion** checks a linked Git worktree or jj workspace. Check **Folder to delete** carefully. For a project inside a larger repository, the entire linked folder goes away. **Delete worktree and folder** confirms that choice.

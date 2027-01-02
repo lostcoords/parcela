@@ -16,16 +16,17 @@
   <div class="dash-main">
     <div class="dash-head" aria-hidden="true">
       <strong>Projects</strong>
-      <span class="dash-search"><%= home_icon "magnifying-glass" %> Find a checkout or URL <kbd>/</kbd></span>
+      <span class="dash-add"><%= home_icon "plus" %> Add checkout</span>
     </div>
     <p class="dash-filters">
       <span>All <b><%= checkouts.size %></b></span>
-      <span class="dash-filter--ready">Ready <b data-home-dashboard-target="ready"><%= running.size %></b></span>
+      <span>Ready <b data-home-dashboard-target="ready"><%= running.size %></b></span>
       <span>Stopped <b data-home-dashboard-target="stopped"><%= stopped.size %></b></span>
+      <span class="dash-search" aria-hidden="true"><%= home_icon "magnifying-glass" %> Find a checkout or URL <kbd>/</kbd></span>
     </p>
     <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>
-      <div class="dash-project">
-        <p class="dash-project-name"><%= project_mark(project) %> <%= project %> <b><%= rows.size %></b></p>
+      <p class="dash-project"><%= project_mark(project) %> <%= project %></p>
+      <div class="dash-parcels">
         <% rows.each do |row| %>
           <%= render "home/checkout", **row %>
         <% end %>

@@ -41,7 +41,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
       if (await heading.count()) {
         const lines = await heading.evaluate(el => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight));
         assert.ok(lines < 3.1, `Hero wraps at ${width}px`);
-        for (const sample of await page.locator('.dash:visible, .dash-checkout:visible, .hero a:visible').all()) {
+        for (const sample of await page.locator('.dash:visible, .dash-parcel:visible, .hero a:visible').all()) {
           assert.ok(await sample.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
             `Example clipped at ${width}px in ${await sample.getAttribute('class')}`);
         }
@@ -244,7 +244,7 @@ test('the static homepage, search and docs work with the installed UI kit', asyn
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, `${name} fits the phone`);
   }
   assert.equal((await rotation.locator('.hero-heading').boundingBox()).height, heroBefore.height);
-  const example = rotation.locator('.dash-checkout[data-name="search-fix"]');
+  const example = rotation.locator('.dash-parcel[data-name="search-fix"]');
   await example.getByRole('button', { name: 'Start search-fix' }).click();
   await example.getByText('Starting').waitFor();
   await rotation.clock.runFor(1200);
