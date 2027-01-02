@@ -1,18 +1,32 @@
 name: Rust checks
+# Seconds first, then Linux, then macOS. A small mistake never waits for the
+# slow jobs, and the scarce macOS runner only starts on code that passed.
 on:
   push:
     branches: [main]
+    paths-ignore: ['*.md', '.agents/**']
   pull_request:
+    paths-ignore: ['*.md', '.agents/**']
 permissions:
   contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  native-ingress:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: scripts/check --quick
+
+  linux:
+    needs: quick
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -22,34 +36,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Prepare native test tools
-        run: |
-          scripts/ci-tools
-          echo "TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)/" >> "$GITHUB_ENV"
+      - run: scripts/ci-tools
       - run: scripts/check
       - run: scripts/check-native
-      - name: Verify Apple listener ownership and read-only trust checks
-        if: runner.os == 'macOS'
-        run: |
-          scripts/check-native-listener
-          scripts/check-native-trust-macos
-      - name: Vite HMR, browser approval, CA rotation and the account dashboard
-        if: runner.os == 'Linux'
+      - name: Prepare Chromium
         run: |
           sudo apt-get install -y libnss3-tools
           (cd tests/fixtures/hmr && npm ci --ignore-scripts && npx playwright install --with-deps chromium)
+      - name: Dashboard, Vite HMR, browser approval and CA rotation
+        run: |
+          node tests/fixtures/hmr/check-dashboard.mjs
+          libtest=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.profile.test and .executable) | .executable')
+          node tests/fixtures/hmr/check-dashboard-alias.mjs "$libtest"
           cargo build --locked --example native-issuer
           node tests/fixtures/hmr/check.mjs target/debug/examples/native-ingress
           node tests/fixtures/hmr/check-pairing.mjs target/debug/examples/native-ingress
           node tests/fixtures/hmr/check-issuer.mjs target/debug/examples/native-issuer 32641
-          node tests/fixtures/hmr/check-dashboard.mjs
-          libtest=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.profile.test and .executable) | .executable')
-          node tests/fixtures/hmr/check-dashboard-alias.mjs "$libtest"
-  native-private:
+
+  linux-private:
     # Exercise all shippable installer inputs together. No enrollment
     # keys, external devices, VM launcher or privileged services.
+    needs: quick
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -72,3 +81,24 @@ jobs:
       - run: scripts/check-native --private
         env:
           PYTHONPATH: /usr/lib/python3/dist-packages
+
+  macos:
+    needs: [linux, linux-private]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: scripts/ci-tools
+      - run: scripts/check
+      - run: scripts/check-native
+      - name: Verify Apple listener ownership and read-only trust checks
+        run: |
+          scripts/check-native-listener
+          scripts/check-native-trust-macos

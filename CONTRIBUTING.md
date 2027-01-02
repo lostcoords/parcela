@@ -28,7 +28,7 @@ scripts/check
 scripts/check-native
 ```
 
-`scripts/check` runs `cargo fmt --check`, Clippy with warnings denied for all targets, the Rust tests and the Python suite. `scripts/check-native` checks the guest examples, the private ingress feature on Linux x86-64 and the live proxy fixture.
+`scripts/check --quick` takes a few seconds: formatting and the Python suite, without compiling. `scripts/check` adds Clippy with warnings denied for all targets and the Rust tests. `scripts/check-native` checks the guest examples and the live proxy fixture. CI runs them in that order and starts macOS last.
 
 The fixture opens two HTTPS origins with a temporary CA. It changes one route 100 times while the other carries HTTP/1.1, HTTP/2, WebSockets and server-sent events. It verifies that withdrawing a route closes its streams. The fixture uses account IDs. To check permissions, use real guest logins.
 

@@ -1,15 +1,15 @@
 name: Stress
 
-# Runs the tests and live suites many times over to surface flaky tests and races before a push
-# does. Every round runs to the end; the summary lists which tests failed in which rounds.
+# Repeats the tests each week to surface flaky tests and races. If every test that failed in the
+# first round fails again in the second, it isn't a race, so the job stops there.
 on:
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       rounds:
-        description: Rounds per runner
-        default: '3'
+        description: Rounds on each system
+        default: '10'
 
 permissions:
   contents: read
@@ -20,11 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        runner: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
-      ROUNDS: ${{ inputs.rounds || '3' }}
+      ROUNDS: ${{ inputs.rounds || '10' }}
       PARCELA_NO_TRUST: '1'
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +44,11 @@ jobs:
             if ! cargo test --locked > "test-$round.log" 2>&1; then
               failed=1
               grep -E '^test .* FAILED$|panicked at' "test-$round.log" | sed "s/^/round $round: /" | tee -a failures.txt
+              grep -E '^test .* FAILED$' "test-$round.log" | sort > "failed-$round.txt"
+              if [ "$round" = 2 ] && [ -s failed-1.txt ] && cmp -s failed-1.txt failed-2.txt; then
+                echo 'The same tests failed twice. Stopping.' | tee -a failures.txt
+                break
+              fi
             fi
             if ! node scripts/check-native.mjs target/debug/examples/native-ingress > "live-$round.log" 2>&1; then
               failed=1
@@ -58,7 +62,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: stress-${{ matrix.os }}-${{ matrix.runner }}
+          name: stress-${{ matrix.os }}
           path: |
             *.log
           if-no-files-found: ignore

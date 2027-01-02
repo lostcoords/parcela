@@ -1,11 +1,14 @@
 #!/bin/sh
+# Cheapest checks first, so a small mistake stops before anything compiles.
+# --quick runs only those, in a few seconds.
 set -eu
 cd "$(dirname "$0")/.."
 export PARCELA_NO_TRUST=1
+case "$#:${1:-}" in
+  0: | 1:--quick) ;;
+  *) echo 'usage: scripts/check [--quick]' >&2; exit 2 ;;
+esac
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py'
 # Only the SDK archive and its networkless VM double contain Go. Their checks
 # build the Rust ABI and run a synthetic tailnet without host networking.
 if find . -path './.git' -prune -o -path './.jj' -prune -o -path './target' -prune -o \
@@ -14,3 +17,7 @@ if find . -path './.git' -prune -o -path './.jj' -prune -o -path './target' -pru
   echo 'Unexpected Go implementation files' >&2
   exit 1
 fi
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py'
+test "${1:-}" != --quick || exit 0
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked

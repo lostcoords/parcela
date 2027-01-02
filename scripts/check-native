@@ -30,10 +30,6 @@ case "$#:${1:-}" in
     *) echo 'usage: scripts/check-native [--private]' >&2; exit 2 ;;
 esac
 cargo test --locked --example native-review-guest --example native-review-browser
-if [ "$(uname -sm)" = "Linux x86_64" ]; then
-    cargo clippy --locked --features private-ingress --all-targets -- -D warnings
-    cargo test --locked --features private-ingress --lib -- review:: ingress::tailnet:: ingress::grant::preview::
-fi
 cargo build --locked --bin parcela --example native-ingress
 node scripts/check-native.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/native-ingress"
 test ! -e "$PARCELA_CADDY_SENTINEL" || { echo 'native tests attempted to run Caddy' >&2; exit 1; }

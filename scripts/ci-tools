@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install jj for checkout tests.
+# Install jj for checkout tests, and give the tests a temporary folder without
+# a symlink. On macOS the default one has one, and checkouts refuse it.
 set -eu
 # Native sibling creation requires "jj workspace add --no-colocate".
 JJ_VERSION=0.46.0
@@ -35,4 +36,5 @@ if [ -n "${GITHUB_PATH:-}" ]; then
 fi
 if [ -n "${GITHUB_ENV:-}" ]; then
   printf 'PARCELA_TEST_JJ=%s/jj\n' "$BIN" >> "$GITHUB_ENV"
+  printf 'TMPDIR=%s/\n' "$(cd "${TMPDIR:-/tmp}" && pwd -P)" >> "$GITHUB_ENV"
 fi
