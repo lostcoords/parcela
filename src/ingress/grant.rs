@@ -6,7 +6,7 @@ pub mod preview;
 use super::lifetime::{Deadline, Lifetime, Owner};
 use anyhow::{Result, ensure};
 use hyper::{HeaderMap, StatusCode};
-pub use pairing::{Pairing, Visitor, VisitorState};
+pub use pairing::{Guests, Known, Pairing, Visitor, VisitorState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -103,7 +103,10 @@ impl Grants {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
             "invalid browser token"
         );
-        let key = Sha256::digest(token.as_bytes()).into();
+        self.issue_digest(peer, Sha256::digest(token.as_bytes()).into(), until)
+    }
+
+    fn issue_digest(&self, peer: &str, key: [u8; 32], until: Deadline) -> Result<Grant> {
         let mut table = self.entries.lock().expect("grant table");
         table.retain(|_, e| e.admission.lifetime.live());
         ensure!(

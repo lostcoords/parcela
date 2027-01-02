@@ -13,11 +13,10 @@ use uuid::Uuid;
 
 pub(crate) fn attach(
     registry: &Registry,
-    primary: &Registry,
     policy: watch::Receiver<Arc<Machine>>,
     certificate: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<()> {
-    registry.dashboard_shortcut(primary, move |choice| {
+    registry.dashboard_shortcut(move |choice| {
         if !certificate() {
             return Target::Unavailable;
         }

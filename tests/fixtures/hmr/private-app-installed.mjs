@@ -1,17 +1,11 @@
-// The paired dashboard and the unapproved app share a browser profile.
-// Only the owner can approve the app, after comparing its separate code.
+// The owner's paired browser opens the app without asking. Other devices need
+// the owner to compare a code.
 import { strict as assert } from 'node:assert';
 
 export function application(context, page, host, state, get) {
   let app;
   const origin = 'https://' + host;
   const button = (target, name) => target.getByRole('button', { name, exact: true });
-  const dialog = page.locator('dialog');
-  async function confirm(name) {
-    await dialog.getByText(origin, { exact: true }).waitFor();
-    await button(dialog, name).click();
-    await dialog.waitFor({ state:'hidden' });
-  }
   // A problem is listed first on Projects and opens its checkout.
   async function inspect(problem) {
     await page.locator('#nav-projects').click();
@@ -23,11 +17,10 @@ export function application(context, page, host, state, get) {
     return text;
   }
   async function visit() {
-    const response = await app.goto(origin + '/');
-    assert.equal(response.status(), 403);
+    await app.goto(origin + '/');
     assert.equal(app.url(), origin + '/');
     assert(await app.evaluate(() => isSecureContext));
-    assert.equal(await app.locator('a').count(), 0);
+    assert.equal(await app.evaluate(async () => (await fetch('/')).status), 200);
   }
   async function visitors() {
     const workspace = (await state()).workspaces[0];
@@ -39,7 +32,7 @@ export function application(context, page, host, state, get) {
     assert.equal(body.share.id, share);
     return body.visitors;
   }
-  return async op => {
+  return async (op, invitation) => {
     switch (op) {
       case 'app-renewal-pending': {
         await inspect('Certificate renewal pending');
@@ -63,7 +56,6 @@ export function application(context, page, host, state, get) {
         assert.match(await inspect('private certificate chain'), /web · /);
         assert.equal(await page.locator('main a').count(), 0);
         await button(page, 'Clear notice').click();
-        await confirm('Clear notice');
         await page.locator('#nav-projects').click();
         await page.locator('.parcel').first().waitFor();
         await page.locator('.attention-row').waitFor({ state: 'detached' });
@@ -79,8 +71,7 @@ export function application(context, page, host, state, get) {
         assert.equal(await page.getByRole('link', { name:'Open shared app' }).count(), 0);
         await page.locator('#nav-access').click();
         await button(page, 'Share on Tailscale').click();
-        await confirm('Share on Tailscale');
-        await page.getByText('Nobody yet. Open the link in another browser, then approve it here.').waitFor();
+        await page.getByText('Nobody yet.').waitFor();
         assert.equal(await page.getByText('Root SHA-256', {exact:true}).count(), 0);
         break;
       }
@@ -94,25 +85,12 @@ export function application(context, page, host, state, get) {
         app = await opened;
         app.setDefaultTimeout(8000);
         await app.waitForURL(origin + '/');
-        await button(app, 'Request access').waitFor();
         assert(await app.evaluate(() => !window.opener && !document.referrer));
         await visit();
         break;
       }
       case 'app-open': {
-        await button(app, 'Request access').click();
-        const code = await app.locator('output').textContent();
-        assert(/^[A-F0-9]{4}-[A-F0-9]{4}$/.test(code));
-        const [request] = await visitors();
-        assert.equal(request.code, code);
-        assert.equal(request.last_app_response, null);
-        await page.getByText(code, {exact:true}).waitFor();
-        await button(page, 'Approve browser').click();
-        await dialog.getByText(code, {exact:true}).waitFor();
-        await dialog.getByText(/vm-peer-[123]/).waitFor();
-        await confirm('Approve browser');
-        await button(app, 'Open app').click();
-        await app.waitForURL(origin + '/');
+        await visit();
         const info = await app.evaluate(async () => (await fetch('/private?x=a%2Fb')).json());
         assert.equal(info.host, host);
         assert.equal(info.path, '/private?x=a%2Fb');
@@ -120,7 +98,7 @@ export function application(context, page, host, state, get) {
         const cookies = await context.cookies(origin);
         assert.deepEqual(cookies.map(c => c.name).sort(), ['__Host-parcela-access', 'app']);
         const grant = cookies.find(c => c.name === '__Host-parcela-access');
-        assert(grant.secure && grant.httpOnly && grant.sameSite === 'Strict' && grant.domain === host);
+        assert(grant.secure && grant.httpOnly && grant.sameSite === 'Lax' && grant.domain === host);
         assert(!(await context.cookies(page.url())).some(c => c.name === grant.name));
         await app.evaluate(() => new Promise((resolve, reject) => {
           window.closedAt = 0;
@@ -132,24 +110,27 @@ export function application(context, page, host, state, get) {
             reject(new Error('events interrupted'));
           };
         }));
-        const [active] = await visitors();
-        assert.equal(active.id, request.id);
-        assert.equal(active.last_app_response.status, 200);
+        const own = (await visitors()).filter(v => v.own);
+        assert(own.length > 0 && own.some(v => v.last_app_response?.status === 200));
+        break;
+      }
+      case 'app-approve': {
+        const request = (await visitors()).find(v => v.code === invitation);
+        assert(request && !request.own && request.last_app_response === null);
+        await page.getByText(invitation, { exact: true }).waitFor();
+        await button(page, 'Approve browser').click();
+        await button(page, 'Approve browser').waitFor({ state: 'detached' });
         break;
       }
       case 'app-reject': {
-        const before = await visitors();
-        assert.equal(before.length, 1);
-        assert.equal(before[0].last_app_response.status, 200);
         const denied = await app.evaluate(async () => {
           const response = await fetch('/local-only');
           return { status: response.status, body: await response.json() };
         });
         assert.equal(denied.status, 403);
         assert.equal(denied.body.host, host);
-        const [after] = await visitors();
-        assert.equal(after.id, before[0].id);
-        assert.equal(after.last_app_response.status, 403);
+        const seen = (await visitors()).filter(v => v.last_app_response).map(v => [v.own, v.last_app_response.status]);
+        assert.deepEqual(seen.sort(), [[false, 200], [true, 403]]);
         break;
       }
       case 'app-live':
@@ -159,13 +140,9 @@ export function application(context, page, host, state, get) {
       case 'app-lost':
         await app.waitForFunction(() => window.closedAt, null, {timeout:2000});
         break;
-      case 'app-denied':
-        await visit();
-        assert.deepEqual(await visitors(), []);
-        break;
       case 'app-revoke':
         await button(page, 'Revoke access').click();
-        await confirm('Revoke access');
+        await button(page, 'Revoke access').waitFor({ state: 'detached' });
         break;
       case 'app-ended':
         await assert.rejects(app.goto(origin + '/'), /net::ERR_/);

@@ -12,6 +12,8 @@ pub(crate) use health::active_accounts;
 pub use health::confirm;
 #[cfg(target_os = "macos")]
 pub(crate) use health::confirm_async;
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod guests;
 pub(crate) mod maintenance;
 pub mod protocol;
 mod session;
@@ -175,7 +177,7 @@ pub async fn run() -> Result<()> {
     ipc::role(&machine, machine.edge_uid)?;
     let path = Path::new(EDGE_SOCKET);
     let _lock = Lock::acquire(&path.with_extension("lock")).context(Startup::LOCK)?;
-    let mut sockets = install::listeners(&machine)
+    let sockets = install::listeners(&machine)
         .context(Startup::SOCKETS)?
         .into_iter()
         .map(|s| {
@@ -190,36 +192,13 @@ pub async fn run() -> Result<()> {
     let store = Store::open(&machine).context(Startup::STORE)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = Arc::new(Certificates::default());
-    // Installation verifies the primary pair first, followed by the
-    // optional portless pair. Never put application names on the latter.
-    let extra = if machine.local.extra_dashboard() {
-        Some(Listener::local(
-            sockets.split_off(2),
-            tls.clone(),
-            provider.clone(),
-        )?)
-    } else {
-        None
-    };
     let (listener, registry) = Listener::local(sockets, tls.clone(), provider.clone())?;
     let policy = watch::channel(Arc::new(machine.clone())).0;
     let alias = tls.reserve(crate::ingress::shortcut::HOST, machine.id)?;
-    let attach = |routes: &crate::ingress::Registry| {
-        let slot = alias.clone();
-        shortcut::attach(routes, &registry, policy.subscribe(), move || {
-            slot.current().is_some()
-        })
-    };
-    attach(&registry)?;
-    if let Some((_, routes)) = &extra {
-        attach(routes)?;
-    }
-    let portless = async move {
-        match extra {
-            Some((listener, _)) => listener.run().await,
-            None => std::future::pending().await,
-        }
-    };
+    let slot = alias.clone();
+    shortcut::attach(&registry, policy.subscribe(), move || {
+        slot.current().is_some()
+    })?;
     let issuer = Client::new(
         ISSUER_SOCKET.into(),
         machine.issuer_uid,
@@ -260,7 +239,6 @@ pub async fn run() -> Result<()> {
     tokio::select! {
         result=transport=>result,
         result=listener.run()=>result.context("https_stopped"),
-        result=portless=>result.context("dashboard_listener_stopped"),
         result=directory.maintain(alias)=>result,
         result=edge.clone().monitor()=>result,
         result=health::serve(health::Service::Edge(edge.clone()))=>result,

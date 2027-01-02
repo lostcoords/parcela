@@ -237,6 +237,14 @@ impl Agent {
         Some(routes.dashboard.as_ref()?.url(self.port))
     }
 
+    pub(super) fn main_port_origin(&self) -> Option<String> {
+        if self.lan_port == self.port {
+            return None;
+        }
+        let routes = self.routes.read().ok()?;
+        Some(routes.dashboard.as_ref()?.url(self.lan_port))
+    }
+
     pub(in crate::machine::account) async fn launch_dashboard(&self) -> Result<Value> {
         let Ok(origin) = timeout(Duration::from_secs(12), async {
             loop {

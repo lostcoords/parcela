@@ -89,26 +89,36 @@ pub struct Machine {
 #[serde(deny_unknown_fields)]
 pub struct Local {
     pub port: u16,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub dashboard_443: bool,
+    /// Also answer on 443, and use addresses without a port.
+    #[serde(
+        default,
+        alias = "dashboard_443",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub https_443: bool,
 }
 
 impl Default for Local {
     fn default() -> Self {
         Self {
             port: 1443,
-            dashboard_443: false,
+            https_443: false,
         }
     }
 }
 
 impl Local {
-    pub fn extra_dashboard(self) -> bool {
-        self.dashboard_443 && self.port != 443
+    pub fn extra(self) -> bool {
+        self.https_443 && self.port != 443
+    }
+
+    /// The port in every local address. The main port keeps working too.
+    pub fn public(self) -> u16 {
+        if self.https_443 { 443 } else { self.port }
     }
 
     pub fn ports(self) -> impl Iterator<Item = u16> {
-        std::iter::once(self.port).chain(self.extra_dashboard().then_some(443))
+        std::iter::once(self.port).chain(self.extra().then_some(443))
     }
 }
 

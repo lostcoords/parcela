@@ -338,7 +338,7 @@ fn report(
         .into_keys()
         .chain(platform::links(machine).into_keys())
         .collect();
-    let old_port = journal.installed.as_ref().map(|i| i.machine.local.port);
+    let old_port = journal.installed.as_ref().map(|i| i.machine.local.public());
     let services = JOBS.into_iter().map(String::from);
     #[cfg(target_os = "linux")]
     let services = services.chain(platform::boot::names(machine));
@@ -353,8 +353,8 @@ fn report(
     }
     let mut local =
         json!({"protocol": "tcp", "addresses": activation::addresses(machine.local.port)});
-    if machine.local.extra_dashboard() {
-        local["dashboard_addresses"] = json!(activation::addresses(443));
+    if machine.local.extra() {
+        local["addresses_443"] = json!(activation::addresses(443));
     }
     let result = json!({
         "schema": 1, "operation": if removing { "uninstall" } else { "install" },
@@ -368,7 +368,7 @@ fn report(
         "local": local,
         "previous_port": old_port, "backend": machine.backend,
         "lan": machine.lan, "audiences": audiences,
-        "port_change": old_port.filter(|port| *port != machine.local.port).map(|_| "Existing HTTPS URLs, bookmarks, browser origins and callback allowlists will change."),
+        "port_change": old_port.filter(|port| *port != machine.local.public()).map(|_| if machine.local.extra() { "New addresses have no port. Existing ones keep working. Apps use the new address at their next start." } else { "Existing HTTPS URLs, bookmarks, browser origins and callback allowlists will change." }),
         "trust": {"fingerprint": (!item.fingerprint.is_empty()).then_some(&item.fingerprint),
             "certificate": if removing { format!("{ARCHIVE}/{}.crt", item.fingerprint) } else { ANCHOR.to_owned() },
             "changed": false,

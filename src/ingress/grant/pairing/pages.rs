@@ -81,8 +81,10 @@ fn page(status: StatusCode, title: &str, description: &str, path: &str, action: 
     response
 }
 
+// An app on its own domain is another site to the dashboard. Lax lets a link
+// from there arrive signed in, and still keeps out requests other sites make.
 fn set(response: &mut Reply, name: &str, value: &str, ttl: u64) {
-    let field = format!("{name}={value}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={ttl}");
+    let field = format!("{name}={value}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age={ttl}");
     response.headers_mut().append(
         header::SET_COOKIE,
         HeaderValue::from_str(&field).expect("generated cookie"),
@@ -200,11 +202,12 @@ pub(super) fn ended() -> Reply {
     response
 }
 
-pub(super) fn enter(secret: &str, ttl: Duration) -> Reply {
+pub(super) fn enter(secret: &str, ttl: Duration, location: &str) -> Reply {
     let mut response = empty(StatusCode::SEE_OTHER);
-    response
-        .headers_mut()
-        .insert(header::LOCATION, HeaderValue::from_static("/"));
+    response.headers_mut().insert(
+        header::LOCATION,
+        HeaderValue::from_str(location).expect("request path"),
+    );
     response
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("no-referrer"));

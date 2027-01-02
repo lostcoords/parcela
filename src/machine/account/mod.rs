@@ -100,6 +100,7 @@ pub struct Agent {
     edge_uid: u32,
     issuer_uid: u32,
     port: u16,
+    lan_port: u16,
     installation: Uuid,
     link: Link,
     stream_limit: AtomicUsize,
@@ -123,7 +124,8 @@ impl Agent {
             issuer_uid: policy.issuer_uid,
             account,
             installation: policy.id,
-            port: policy.local.port,
+            port: policy.local.public(),
+            lan_port: policy.local.port,
             routes: RwLock::default(),
             status_reads: tokio::sync::Mutex::default(),
             settings_read: Arc::default(),
@@ -140,7 +142,8 @@ impl Agent {
         let policy = Machine::load()?;
         ensure!(
             policy.id == self.installation
-                && policy.local.port == self.port
+                && policy.local.public() == self.port
+                && policy.local.port == self.lan_port
                 && policy.edge_uid == self.edge_uid
                 && policy.issuer_uid == self.issuer_uid,
             "installation_changed"

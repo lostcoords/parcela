@@ -2,7 +2,10 @@
 //! rechecks. Only variable names leave the agent. Private overrides are
 //! reviewed separately when the agent issues a one-use approval.
 use crate::machine::{
-    account::catalog::Item,
+    account::{
+        catalog::{self, Item},
+        operation::Started,
+    },
     checkout::plan::commands,
     data,
     policy::{Account, digest},
@@ -14,7 +17,12 @@ pub(super) fn review(account: &Account, item: &Item) -> Result<Value> {
     let checkout = &item.checkout;
     let (document, manifest) = checkout.confirmed(None)?;
     let mut plan = commands(&manifest);
-    plan["digest"] = json!(digest(document.as_bytes()));
+    let digest = digest(document.as_bytes());
+    plan["started"] = json!(Started::matches(
+        &catalog::runtime(account, checkout.id),
+        &digest
+    )?);
+    plan["digest"] = json!(digest);
     plan["workspace"] = json!(checkout.id);
     plan["revision"] = json!(item.revision);
     plan["source"] = json!(checkout.source);

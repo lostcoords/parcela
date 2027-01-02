@@ -34,7 +34,7 @@ def operator(*args, binary=CURRENT, file=None, success=True):
 
 
 def provision(tailnet=None, binary=CURRENT, success=True):
-    doc = {"schema": 1, "local": {"port": 32443}, "accounts": [
+    doc = {"schema": 1, "local": {"port": 32443, "https_443": True}, "accounts": [
         {"login": login, "headless": True} for login in PEERS]}
     if tailnet is not None:
         doc["tailnet"] = tailnet

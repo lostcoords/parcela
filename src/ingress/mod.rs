@@ -364,19 +364,27 @@ impl Listener {
         certs: Arc<dyn rustls::server::ResolvesServerCert>,
         provider: Arc<rustls::crypto::CryptoProvider>,
     ) -> Result<(Self, Registry)> {
-        let port = sockets
+        let addresses = sockets
+            .iter()
+            .map(TcpListener::local_addr)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        ensure!(
+            addresses
+                .iter()
+                .all(|a| a.ip() == Ipv4Addr::LOCALHOST || a.ip() == Ipv6Addr::LOCALHOST),
+            "local listener requires exact loopback addresses"
+        );
+        // Each connection keeps the port it arrived on. Redirects to the
+        // dashboard use the address without a port when there is one.
+        let first = addresses
             .first()
             .ok_or_else(|| anyhow::anyhow!("no sockets"))?
-            .local_addr()?
             .port();
-        for socket in &sockets {
-            let addr = socket.local_addr()?;
-            ensure!(
-                addr.port() == port
-                    && (addr.ip() == Ipv4Addr::LOCALHOST || addr.ip() == Ipv6Addr::LOCALHOST),
-                "local listener requires exact loopback addresses on one port"
-            );
-        }
+        let port = if addresses.iter().any(|a| a.port() == 443) {
+            443
+        } else {
+            first
+        };
         let (edge, lifetime) = Edge::new(port, certs, provider)?;
         let routes = edge.routes.clone();
         Ok((
@@ -410,7 +418,7 @@ impl Listener {
 }
 
 enum Source {
-    Loopback(IpAddr),
+    Loopback(IpAddr, u16),
     #[cfg(all(target_os = "linux", feature = "native-lan"))]
     Lan(Ipv4Addr),
     #[cfg(feature = "private-ingress")]
@@ -477,8 +485,16 @@ impl Edge {
         let handshake = async {
             let name = hello.client_hello().server_name()?.to_ascii_lowercase();
             let entry = self.routes.entry(&name)?;
+            let port = match &source {
+                Source::Loopback(_, port) => *port,
+                #[cfg(any(
+                    feature = "private-ingress",
+                    all(target_os = "linux", feature = "native-lan")
+                ))]
+                _ => self.routes.port,
+            };
             let (name, peer, identity) = match (&entry.binding, source) {
-                (Binding::Loopback(_) | Binding::Shortcut(_), Source::Loopback(ip)) => {
+                (Binding::Loopback(_) | Binding::Shortcut(_), Source::Loopback(ip, _)) => {
                     (policy::Sni::local(name)?, ip, ip.to_string())
                 }
                 #[cfg(feature = "private-ingress")]
@@ -523,7 +539,7 @@ impl Edge {
             }
             let conn = Arc::new(forward::Connection {
                 name,
-                port: self.routes.port,
+                port,
                 peer,
                 identity,
                 dashboard: matches!(entry.binding, Binding::Loopback(Some(Access::Local)))
@@ -566,6 +582,7 @@ impl Edge {
 }
 
 async fn accept(socket: TcpListener, edge: Edge) -> std::io::Result<()> {
+    let port = socket.local_addr()?.port();
     let mut tasks = JoinSet::new();
     loop {
         while tasks.try_join_next().is_some() {}
@@ -576,7 +593,8 @@ async fn accept(socket: TcpListener, edge: Edge) -> std::io::Result<()> {
         let edge = edge.clone();
         tasks.spawn(async move {
             let _ = tcp.set_nodelay(true);
-            edge.serve(tcp, Source::Loopback(peer.ip()), global).await
+            edge.serve(tcp, Source::Loopback(peer.ip(), port), global)
+                .await
         });
     }
 }

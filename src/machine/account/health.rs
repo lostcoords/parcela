@@ -76,7 +76,7 @@ impl Agent {
         let ack = self.routes.read().expect("routes").last_ack;
         let mut health = json!({
             "version": ipc::RELEASE, "agent_pid": std::process::id(),
-            "port": self.port, "trust_fingerprint": trust.sha256,
+            "port": self.port, "lan_port": self.lan_port, "trust_fingerprint": trust.sha256,
             "expires_at": trust.expires_at, "trusted": trust.system_trusted,
             "edge": if ack.is_some_and(ipc::fresh) {"connected"} else {"unavailable"},
             "last_renewal_ms": ack, "observed_ms": ipc::stamp()?,
@@ -553,7 +553,7 @@ pub(in crate::machine) async fn diagnose(machine: &Machine, account: &Account) -
         _ => ("unresponsive", None),
     };
     let edge = edge.as_ref();
-    let port = machine.local.port;
+    let port = machine.local.public();
     let linked = signal
         .as_ref()
         .map(|s| s.last_renewal_ms.is_some_and(ipc::fresh));

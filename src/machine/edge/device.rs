@@ -36,7 +36,12 @@ use tokio::{
 };
 use uuid::Uuid;
 
+/// Devices paired with each owner's dashboard. Empty while the private
+/// device is offline, when nothing can reach an app through it either.
+pub(super) type Devices = Arc<std::sync::RwLock<std::collections::HashSet<(Uuid, String)>>>;
+
 pub(super) struct Service {
+    devices: Devices,
     online: watch::Sender<Weak<Online>>,
     apps: Arc<apps::Book>,
 }
@@ -44,6 +49,7 @@ pub(super) struct Service {
 impl Default for Service {
     fn default() -> Self {
         Self {
+            devices: Devices::default(),
             online: watch::channel(Weak::new()).0,
             apps: Arc::default(),
         }
@@ -282,18 +288,27 @@ impl Online {
         std::future::pending().await
     }
 
-    async fn maintain(&self) -> Result<()> {
+    async fn maintain(&self, devices: &Devices) -> Result<()> {
         let Some(dashboard) = &self.dashboard else {
             return std::future::pending().await;
         };
+        let mut ticks = 0_u8;
         let mut clock = interval(Duration::from_millis(150));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             clock.tick().await;
             let device = self.device.clone();
             let broker = dashboard.clone();
+            // Within two seconds a new pairing opens the owner's apps, and a
+            // revoked one closes them.
+            let list = ticks.is_multiple_of(10).then(|| devices.clone());
+            ticks = (ticks + 1) % 10;
             let loss = spawn_blocking(move || {
                 broker.expire()?;
+                if let Some(list) = list {
+                    let current = broker.devices()?;
+                    *list.write().expect("paired devices") = current;
+                }
                 Ok::<_, anyhow::Error>(device.loss()?)
             })
             .await??;
@@ -334,6 +349,10 @@ impl Online {
 }
 
 impl Service {
+    pub fn devices(&self) -> Devices {
+        self.devices.clone()
+    }
+
     pub fn health(&self, account: Uuid) -> super::protocol::Remote {
         let device = self.online.borrow().upgrade();
         let dashboard = device.as_ref().and_then(|d| d.dashboard.as_ref());
@@ -359,11 +378,12 @@ impl Service {
                         _=online.accept()=>{},
                         _=online.review()=>{},
                         _=online.renew()=>{},
-                        _=online.maintain()=>{},
+                        _=online.maintain(&self.devices)=>{},
                         _=online.watch(assignment)=>{},
                         _=online.removal()=>{},
                     }
                     self.online.send_replace(Weak::new());
+                    self.devices.write().expect("paired devices").clear();
                     let _ = spawn_blocking(move || drop(online)).await;
                 }
                 _ => {

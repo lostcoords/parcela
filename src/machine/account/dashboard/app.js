@@ -1018,7 +1018,7 @@
     } else if (preparationPending(ws)) {
       actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
     } else if (canStart(ws)) {
-      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', variant: compact ? 'soft' : 'primary', key: 'start-' + key }));
+      actions.append(button('Start', () => start(ws), { glyph: 'start', variant: compact ? 'soft' : 'primary', key: 'start-' + key }));
     } else if (canStop(ws)) {
       actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
     }
@@ -1493,11 +1493,12 @@
       return div('stack', element('strong', '', 'Service approval needed'), code(clean(ep.tailnet_candidate.replace('https://', ''))),
         note('Ask the administrator to assign TCP 443 to ' + clean(state.health.service_host) + ' as the sole host.'));
     }
-    const message = lan
-      ? 'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.'
-      : 'This makes the service reachable on the private tailnet. Approve each browser separately, including paired dashboard devices.';
-    return button(title, () => confirmAction(ws, 'Share this service on the ' + name + '?',
-      message, title, 'share', { run: ws.run, service: ep.service, audience: network }, name + ' sharing requested'),
+    const params = { run: ws.run, service: ep.service, audience: network };
+    // A LAN share announces the name to everyone on that network.
+    return button(title, () => lan ? confirmAction(ws, 'Share this service on the LAN?',
+      'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.',
+      title, 'share', params, 'LAN sharing requested')
+      : act(ws, 'share', params, 'Shared on Tailscale', result => showShare(ws, params, result)),
     { glyph: 'access', key: 'share-' + network + '-' + ep.hostname });
   }
 
@@ -1512,13 +1513,6 @@
 
 
 
-  function grantFields(share) {
-    return fields({
-      Service: code(clean(share.service)), Audience: audience(share),
-      Address: code(clean(share.url)), 'Sharing ends': shareEnd(share)
-    });
-  }
-
   function appResponse(result) {
     const status = result?.status;
     if (!Number.isInteger(status) || status < 200 || status > 599 || !Number.isSafeInteger(result.at_unix)) {
@@ -1531,7 +1525,13 @@
   }
 
   function requestDetails(visitor) {
-    const values = { Peer: code(clean(visitor.peer)), Status: badge(visitor.state) };
+    // Tailscale peers arrive as tsnet/TAILNET/NODE/USER.
+    const [, , node] = visitor.peer.startsWith('tsnet/') ? visitor.peer.split('/') : [];
+    const values = {
+      [node ? 'Device' : 'Peer']: code(clean(node || visitor.peer)),
+      Status: visitor.own ? stateBadge('Your paired device', 'good') : badge(visitor.state)
+    };
+    if (visitor.state === 'requested') values.Check = 'Approve only if the other person sees the same code.';
     if (visitor.code) values['Comparison code'] = element('code', 'comparison', clean(visitor.code));
     if (visitor.request_expires_in != null) values['Request ends'] = expiry(Date.now() / 1000 + visitor.request_expires_in);
     if (visitor.access_expires_in != null) values['Access ends'] = expiry(Date.now() / 1000 + visitor.access_expires_in);
@@ -1545,17 +1545,17 @@
 
   function visitorControls(ws, share, visitor) {
     const actions = div('actions');
-    const add = (decision, title, message, result) => {
+    if (visitor.own) return div('visitor', requestDetails(visitor));
+    const add = (decision, title, result) => {
       const params = { run: ws.run, share: share.id, visitor: visitor.id, decision };
-      actions.append(button(title, () => confirmAction(ws, title + '?', message, title, 'visitor',
-        params, result, decision !== 'approve'),
+      actions.append(button(title, () => act(ws, 'visitor', params, result),
       { variant: decision === 'approve' ? 'primary' : 'danger', key: decision + visitor.id }));
     };
     if (visitor.state === 'requested') {
-      add('approve', 'Approve browser', 'Compare the code with the person requesting access. Approve only if both codes and the intended service match.', 'Browser approved');
-      add('deny', 'Deny request', 'This browser will need to request access again.', 'Request denied');
+      add('approve', 'Approve browser', 'Browser approved');
+      add('deny', 'Deny request', 'Request denied');
     } else if (['active', 'approved'].includes(visitor.state)) {
-      add('revoke', 'Revoke access', 'This closes the browser’s access to this service, including active connections.', 'Browser access revoked');
+      add('revoke', 'Revoke access', 'Browser access revoked');
     }
     return div('visitor', requestDetails(visitor), actions);
   }
@@ -1584,7 +1584,7 @@
       }
       card.signature = signature;
       const rows = data.visitors.map(v => visitorControls(ws, share, v));
-      card.replaceChildren(...(rows.length ? rows : [note('Nobody yet. Open the link in another browser, then approve it here.')]));
+      card.replaceChildren(...(rows.length ? rows : [note('Nobody yet. Your paired devices open it right away. Other people ask here.')]));
     } catch {
       if (request !== revision || !card.isConnected || !state) return;
       card.signature = null;
@@ -1604,7 +1604,7 @@
     let url;
     try { url = new URL(share.url); } catch { return null; }
     if (url.protocol !== 'https:' || url.origin !== share.url || url.hostname === location.hostname) return null;
-    if (lan ? Number(url.port || 443) !== state.health.port || !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.local$/.test(url.hostname)
+    if (lan ? Number(url.port || 443) !== (state.health.lan_port ?? state.health.port) || !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.local$/.test(url.hostname)
       : url.port || /\.(localhost|local)$/.test(url.hostname) ||
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
     const link = appLink(url.origin, 'open-shared-' + share.id, 'Open shared app', full ? code(url.origin) : null);
@@ -1673,9 +1673,7 @@
 
   function endSharing(ws, share) {
     const end = live(share) ? 'End sharing' : 'Clear notice';
-    return button(end, () => confirmAction(ws, end + '?',
-      'Remove this address and any browser approvals. The local service keeps running.',
-      end, 'unshare', { run: ws.run, share: share.id }, 'Access ended', true),
+    return button(end, () => act(ws, 'unshare', { run: ws.run, share: share.id }, 'Access ended'),
     { variant: 'danger', key: 'end-' + share.id });
   }
 
@@ -1797,9 +1795,9 @@
     }
     if (state.capabilities.tailnet || state.capabilities.lan) {
       body.append(element('section', 'settings-group', element('h2', '', 'How sharing works'), element('ol', 'how',
-        element('li', '', element('strong', '', 'Share a service'), note('It gets one private link. Everything else stays closed.')),
-        element('li', '', element('strong', '', 'Open the link on the other device'), note('That browser shows a code and waits for you.')),
-        element('li', '', element('strong', '', 'Approve it here'), note('Check that both codes match. Each browser is approved once per share.')))));
+        element('li', '', element('strong', '', 'Share a service'), note('It gets one private link. Nothing is public on the internet.')),
+        element('li', '', element('strong', '', 'Open it on your devices'), note('A Tailscale device paired with this dashboard opens it right away.')),
+        element('li', '', element('strong', '', 'Approve other people'), note('Their browser shows a code. Check that both match. On Tailscale, approval lasts until you revoke it.')))));
     }
     return body;
   }
@@ -1940,11 +1938,7 @@
     const change = () => save('/preferences', { ...state.preferences, share_on_start: !on },
       on ? 'Apps now start private' : 'Apps are shared when they start');
     const toggle = button('', () => {
-      if (on) return change();
-      openDialog('Share every app on Tailscale?');
-      panel.append(note('Each web service you run gets its Tailscale link when it starts, including the ones running now.'),
-        note('A new browser still has to ask, and you approve it here. If you end a share, it stays ended until the next start.'));
-      footer.append(button('Share when apps start', change, { variant: 'primary' }));
+      change();
     }, { variant: 'ghost', key: 'share-on-start' });
     toggle.classList.add('switch');
     toggle.setAttribute('role', 'switch');
@@ -2061,7 +2055,8 @@
     saving = true;
     if (path === '/logout' && privateDevice) pauseFailed = !pauseAutomaticSignIn();
     revision++;
-    const confirmation = dialog.open;
+    // A one-click action leaves an open log sheet alone.
+    const confirmation = dialog.open && !acting;
     const submit = dialog.querySelector('button:focus');
     const buttons = confirmation ? dialog.querySelectorAll('button, input') : document.querySelectorAll('.switch');
     for (const node of buttons) node.disabled = true;
@@ -2087,7 +2082,8 @@
           footer.replaceChildren(cancel);
           fail(error);
           cancel.focus({ preventScroll: true });
-        } else notify(error.message);
+        } else if (dialog.open) fail(error);
+        else notify(error.message);
       }
     } finally {
       saving = false;
@@ -2184,17 +2180,7 @@
       } else if (action === 'share') {
         if (!review.sharing || review.sharing.service !== params.service || review.sharing.audience !== params.audience) throw new Error('The selected service changed.');
         panel.append(fields({ Audience: audience(review.sharing), Address: code(clean(review.sharing.url)),
-          Duration: review.sharing.duration === null && params.audience === 'tailnet'
-            ? 'Until stopped' : String(review.sharing.duration / 60) + ' minutes' }));
-      } else if (action === 'unshare' || action === 'visitor') {
-        const share = action === 'visitor' ? review.sharing?.share : review.sharing;
-        if (!share || share.id !== params.share || share.run !== params.run) throw new Error('This share has changed.');
-        panel.append(grantFields(share));
-        if (action === 'visitor') {
-          const visitor = review.sharing.visitor;
-          if (visitor?.id !== params.visitor || review.sharing.decision !== params.decision) throw new Error('The request changed.');
-          panel.append(requestDetails(visitor));
-        }
+          Duration: String(review.sharing.duration / 60) + ' minutes' }));
       }
       if (action === 'restore') {
         if (!review.source?.workspace || !review.source.path || !review.source.seal) {
@@ -2240,6 +2226,42 @@
     }
   }
 
+  // Everyday actions run on the first click. The user service still binds the
+  // request to this exact run and revision, and refuses it if they changed.
+  let acting = false;
+  async function act(ws, action, params, success, afterSave) {
+    if (acting || saving || !state) return;
+    acting = true;
+    const pressed = document.activeElement?.closest('button');
+    pressed?.setAttribute('aria-busy', 'true');
+    try {
+      const review = await api(workspacePath(ws, 'prepare'), { revision: ws.revision, command: { action, params } });
+      if (!state) return;
+      if (action === 'up' && !review.environment) throw new Error('Private inputs could not be verified.');
+      if (!review.approval) throw new Error('Review the current state and try again.');
+      await save(workspacePath(ws, action), { approval: review.approval }, success, afterSave);
+    } catch (error) {
+      if (!session.signal.aborted) {
+        if (dialog.open) fail(error);
+        else notify(error.message);
+      }
+    } finally {
+      acting = false;
+      pressed?.removeAttribute('aria-busy');
+    }
+  }
+
+  // Commands need a review the first time, and again whenever they change.
+  async function start(ws) {
+    let plan;
+    try { plan = await readPlan(ws); } catch { /* The review explains it. */ }
+    if (!state || dialog.open) return;
+    const clear = plan?.started && !plan.compose_file && !plan.data.retention_review &&
+      plan.data.resource && plan.data.resource.setup.status !== 'pending';
+    if (clear) return act(ws, 'up', { digest: plan.digest }, 'Start requested');
+    return review(ws, 'up');
+  }
+
   function confirmAction(ws, title, description, confirm, action, params, success, danger = false, expectedCommit) {
     openDialog(title);
     panel.append(fields({
@@ -2263,14 +2285,11 @@
         'A stop command failed. Review the logs and any outside effects before retrying. Completed stop commands will be skipped.',
         'Retry cleanup', 'down', { run: ws.run }, 'Cleanup requested', true);
     }
-    confirmAction(ws, ws.release_pending ? 'Finish stopping?' : 'Stop environment?',
-      'Stop every service and end sharing for this run. Keep the folder, data and local URLs for the next start.',
-      ws.release_pending ? 'Finish stop' : 'Stop environment', 'down', { run: ws.run }, 'Stop requested', true);
+    return act(ws, 'down', { run: ws.run }, 'Stop requested');
   }
 
   function restart(ws, service) {
-    confirmAction(ws, 'Restart service?', 'This service will be unavailable briefly.',
-      'Restart service', 'restart', { run: ws.run, service: service.name }, 'Restart requested');
+    return act(ws, 'restart', { run: ws.run, service: service.name }, 'Restart requested');
   }
 
   function size(bytes) {
@@ -2902,15 +2921,15 @@
     const next = button('Newer', () => move(page.newer));
     const pages = div('log-pages', previous, position, next);
     const process = div('process-state');
-    const reviewRestart = button('Restart', reviewSelected, { glyph: 'refresh', variant: 'primary' });
-    reviewRestart.hidden = true;
+    const restartButton = button('Restart', restartSelected, { glyph: 'refresh', variant: 'primary' });
+    restartButton.hidden = true;
     const currentRun = () => state?.workspaces.find(item => item.workspace === ws.workspace && item.run === ws.run);
     const selected = run => run?.services?.find(item => logStream(run, item.name) === service.value);
 
     function showProcess() {
       const run = currentRun();
       process.replaceChildren();
-      reviewRestart.hidden = true;
+      restartButton.hidden = true;
       if (!run) {
         // A state refresh can invalidate a read before its response arrives.
         ++request;
@@ -2922,7 +2941,7 @@
       if (!page) return;
       const current = selected(run);
       if (!current) return;
-      reviewRestart.hidden = !canRestart(run, current);
+      restartButton.hidden = !canRestart(run, current);
       process.append(badge(current.status));
       const detail = exitDetail(current);
       if (detail) process.append(text(detail, 'muted'));
@@ -2938,37 +2957,12 @@
     let request = 0;
     let following = false;
 
-    function reviewSelected() {
+    function restartSelected() {
       if (id !== modal) return;
       const run = currentRun();
       const current = selected(run);
       if (!run || !canRestart(run, current)) return showProcess();
-      // Keep the original log nodes. Fence both a late Follow result and a
-      // late approval if the operator returns to the log before it arrives.
-      setFollow(false);
-      ++request;
-      const scroll = lines.scrollTop;
-      const panelScroll = panel.scrollTop;
-      const content = [...panel.children];
-      const tools = [...footer.children];
-      const title = [...$('#dialog-title').childNodes];
       restart(run, current);
-      const back = button('Back', () => {
-        id = ++modal;
-        $('#failure').hidden = true;
-        $('#dialog-title').replaceChildren(...title);
-        dialog.classList.add('wide');
-        panel.replaceChildren(...content);
-        footer.replaceChildren(...tools);
-        syncLogs = showProcess;
-        showProcess();
-        lines.scrollTop = scroll;
-        panel.scrollTop = panelScroll;
-        (reviewRestart.hidden ? done : reviewRestart).focus({ preventScroll: true });
-      });
-      back.id = 'back-to-logs';
-      footer.firstElementChild.replaceWith(back);
-      back.focus();
     }
 
     function filterLogs(fromTop = false) {
@@ -3015,7 +3009,7 @@
       $('#failure').hidden = true;
       if (!live) {
         page = null;
-        reviewRestart.hidden = reload.disabled = search.disabled = pages.hidden = split.hidden = true;
+        restartButton.hidden = reload.disabled = search.disabled = pages.hidden = split.hidden = true;
         process.replaceChildren();
         lines.textContent = 'Loading…';
       }
@@ -3061,7 +3055,7 @@
         if (current()) {
           setFollow(false);
           page = null;
-          reviewRestart.hidden = true;
+          restartButton.hidden = true;
           process.replaceChildren();
           lines.textContent = '';
           pages.hidden = split.hidden = true;
@@ -3084,7 +3078,7 @@
     dialog.addEventListener('close', () => clearTimeout(timer), { once: true });
     panel.append(div('log-context', div('stack', element('strong', '', clean(ws.name)), code(clean(ws.path))), process), div('log-tools', service, search, follow), partial, pages, split, lines);
     const done = button('Done', closeDialog);
-    footer.replaceChildren(reload, done, reviewRestart);
+    footer.replaceChildren(reload, done, restartButton);
     syncLogs = showProcess;
     await load(true);
   }
@@ -3093,9 +3087,7 @@
   $('#close').addEventListener('click', closeDialog);
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
-    const back = $('#back-to-logs');
-    if (back) back.click();
-    else closeDialog();
+    closeDialog();
   });
   $('#collapse').addEventListener('click', () => {
     const { body } = document;

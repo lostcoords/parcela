@@ -166,7 +166,7 @@ def browser(owner, share, decision="approve", source=VISITOR):
     page, cookies = visit(url, source=source)
     assert b"Request access" in page and b"dashboard" not in page
     offer, = cookies
-    assert all(flag in offer for flag in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"])
+    assert all(flag in offer for flag in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"])
     cookie = offer.split(";")[0]
     page, _ = visit(url, "/_parcela/request", cookie, post=True, source=source, expected=202)
     code = re.search(b"<output>([^<]+)</output>", page).group(1).decode()

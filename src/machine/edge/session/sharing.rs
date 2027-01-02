@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use tokio::time::{Duration, Instant, sleep};
 use uuid::Uuid;
 
-const MAX_SHARES: usize = 8;
+const MAX_SHARES: usize = 64;
 
 impl Agent {
     fn withdrawn(&self, run: Uuid, id: Option<Uuid>) -> Result<()> {
@@ -159,6 +159,7 @@ impl Agent {
                     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
                     Audience::Tailnet => self.edge.directory.invite_tailnet(
                         &self.edge.device,
+                        &self.edge.store,
                         machine,
                         account.id,
                         invite,

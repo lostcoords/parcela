@@ -118,9 +118,13 @@ struct LocalSettings {
     /// HTTPS on both 127.0.0.1 and ::1. Use 443 or an unprivileged port.
     #[cfg_attr(test, schemars(extend("anyOf" = [{"const": 443}, {"minimum": 1024}], "maximum" = 65535)))]
     port: u16,
-    /// Also reserve loopback TCP 443 for the dashboard only. Omit to keep the existing choice.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dashboard_443: Option<bool>,
+    /// Also answer on loopback TCP 443, so local addresses need no port. Omit to keep the existing choice.
+    #[serde(
+        default,
+        alias = "dashboard_443",
+        skip_serializing_if = "Option::is_none"
+    )]
+    https_443: Option<bool>,
 }
 
 impl Request {
@@ -133,7 +137,7 @@ impl Request {
                     && !quotas
                     && opts.disable.is_empty()
                     && opts.port.is_none()
-                    && opts.dashboard_443.is_none()
+                    && opts.https_443.is_none()
                     && opts.backend_first.is_none()
                     && opts.backend_last.is_none(),
                 "use --policy on its own"
@@ -151,11 +155,11 @@ impl Request {
         ensure!(selecting || !quotas, "select an account for quota changes");
         let mut request = Self {
             schema: 1,
-            local: (opts.port.is_some() || opts.dashboard_443.is_some()).then(|| LocalSettings {
+            local: (opts.port.is_some() || opts.https_443.is_some()).then(|| LocalSettings {
                 port: opts
                     .port
                     .unwrap_or_else(|| current.map(|m| m.local).unwrap_or_default().port),
-                dashboard_443: opts.dashboard_443,
+                https_443: opts.https_443,
             }),
             ..Self::default()
         };
@@ -233,8 +237,8 @@ impl Request {
         });
         if let Some(local) = self.local {
             machine.local.port = local.port;
-            if let Some(enabled) = local.dashboard_443 {
-                machine.local.dashboard_443 = enabled;
+            if let Some(enabled) = local.https_443 {
+                machine.local.https_443 = enabled;
             }
         }
         machine.backend = self.backend.unwrap_or(machine.backend);
@@ -401,19 +405,19 @@ fn dashboard_listener_is_an_explicit_independent_choice() -> Result<()> {
     let mut machine = crate::machine::policy::tests::fixture();
     machine.local = previous;
     for enabled in [true, false] {
-        let args = Args::try_parse_from(["install", "--dashboard-443", &enabled.to_string()])?;
+        let args = Args::try_parse_from(["install", "--https-443", &enabled.to_string()])?;
         let request = Request::from_args(&args.install, Some(&machine))?;
         let local = request.local.unwrap();
         assert_eq!(local.port, 32443);
-        assert_eq!(local.dashboard_443, Some(enabled));
-        let yaml = format!("schema: 1\nlocal: {{ port: 32443, dashboard_443: {enabled} }}\n");
+        assert_eq!(local.https_443, Some(enabled));
+        let yaml = format!("schema: 1\nlocal: {{ port: 32443, https_443: {enabled} }}\n");
         assert_eq!(serde_saphyr::from_str::<Request>(&yaml)?, request);
-        machine.local.dashboard_443 = enabled;
+        machine.local.https_443 = enabled;
         let keep = Args::try_parse_from(["install", "--port", "1443"])?;
         let keep = Request::from_args(&keep.install, Some(&machine))?;
-        assert_eq!(keep.local.unwrap().dashboard_443, None);
+        assert_eq!(keep.local.unwrap().https_443, None);
     }
-    assert!(Args::try_parse_from(["install", "--dashboard-443"]).is_err());
+    assert!(Args::try_parse_from(["install", "--https-443"]).is_err());
     Ok(())
 }
 

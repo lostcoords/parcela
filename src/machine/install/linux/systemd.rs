@@ -847,9 +847,9 @@ mod tests {
     }
 
     #[test]
-    fn extra_dashboard_claim_is_loopback_only_and_never_duplicates_443() {
+    fn extra_claim_is_loopback_only_and_never_duplicates_443() {
         let mut machine = crate::machine::policy::tests::fixture();
-        machine.local.dashboard_443 = true;
+        machine.local.https_443 = true;
         let socket = format!("{UNITS}/{SOCKET}");
         for (port, expected) in [
             (

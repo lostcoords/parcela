@@ -378,7 +378,7 @@ async fn ticket_handoff_and_peer_loss_affect_only_one_run_on_the_device() -> Res
     )?;
     let token = "a".repeat(64);
     let cookie = format!("{COOKIE}={token}");
-    let _approved = shared.approve(&f.proof().peer.identity(), &token, Duration::from_secs(60))?;
+    let _approved = shared.approve(&f.proof().peer.device(), &token, Duration::from_secs(60))?;
     let existing = f.proof();
     let run = Uuid::new_v4();
     let mut launch = f.reviewer.launch(run, Uuid::new_v4())?;

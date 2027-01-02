@@ -386,6 +386,15 @@ try {
     assert.equal(writes.length, n + 1);
     assert.deepEqual(writes.at(-1), [path, data]);
   }
+  // Everyday actions have no dialog. The server still sees one approval.
+  const direct = async (name, path, params, root) => {
+    const before = writes.length;
+    await click(name, root);
+    for (let i = 0; i < 80 && writes.length === before; i++) await page.waitForTimeout(50);
+    assert.deepEqual(writes.at(-1), [path, params]);
+    assert(await dialog.isHidden());
+    await page.waitForFunction(() => !document.querySelector('main [aria-busy="true"]'));
+  };
 
   async function checkStartPlan() {
     await by('Start environment', dialog).waitFor();
@@ -614,25 +623,10 @@ try {
   await page.route('**/prepare', route => route.fulfill({ status: 409, json: { error: 'Review changed' } }), { times: 1 });
   await reviewRestart.press('Enter');
   await dialog.getByRole('alert').waitFor();
-  assert(await by('Back', dialog).evaluate(button => button === document.activeElement));
-  assert.equal(await by('Restart service', dialog).count(), 0);
-  await click('Back', dialog);
+  // A refused restart keeps the log and its filter in place.
+  assert(await reviewRestart.isVisible());
   assert.equal(await filterLogs.inputValue(), 'Listening');
   assert.equal(await logRegion.evaluate(el => el.scrollTop), 240);
-  const delayedReview = Promise.withResolvers();
-  await page.route('**/prepare', route => delayedReview.resolve(route), { times: 1 });
-  await reviewRestart.press('Enter');
-  const pendingReview = await delayedReview.promise;
-  const approveRestart = by('Restart service', dialog);
-  assert(await approveRestart.isDisabled());
-  const pendingBounds = await approveRestart.boundingBox();
-  await pendingReview.fulfill({ json: { approval: 'review-only', commands: [] } });
-  await dialog.locator('button[aria-busy]').waitFor({ state: 'hidden' });
-  assert.deepEqual(await approveRestart.boundingBox(), pendingBounds);
-  await dialog.getByText('web', { exact: true }).waitFor();
-  await page.keyboard.press('Escape');
-  assert(await reviewRestart.evaluate(button => button === document.activeElement));
-  assert.equal(await filterLogs.inputValue(), 'Listening');
   await dialog.getByRole('combobox').selectOption('worker');
   await dialog.getByText('No matching lines.').waitFor();
   assert.equal(await reviewRestart.isVisible(), false);
@@ -1022,34 +1016,25 @@ try {
   const local = env('storefront').getByRole('link').first();
   assert.equal(await local.getAttribute('rel'), 'noopener noreferrer');
   assert.equal(await local.getAttribute('href'), workspaces[0].endpoints[0].url);
-  // A rejected write has already consumed the approval. Leave the keyboard
-  // on Cancel and require a fresh review before the next restart.
+  // A rejected write has already consumed its approval. The next click asks
+  // for a new one.
   const restartPath = '/api/workspaces/' + workspaceId(1) + '/restart';
   const restartParams = { service: 'web', run: workspaceId(101) };
   await page.setViewportSize({ width: 320, height: 568 });
   const webLogs = by('View web logs', env('storefront'));
   await webLogs.press('Enter');
-  await reviewRestart.press('Enter');
-  await approveRestart.waitFor();
-  await dialog.locator('button[aria-busy]').waitFor({ state: 'hidden' });
   stale = true;
-  await approveRestart.press('Enter');
+  await reviewRestart.press('Enter');
   await dialog.getByText(/The project changed/).waitFor();
-  assert.equal(await approveRestart.count(), 0);
-  assert(await by('Cancel', dialog).evaluate(button => button === document.activeElement));
-  await page.keyboard.press('Enter');
-  await dialog.waitFor({ state: 'hidden' });
+  await click('Done', dialog);
   assert(await webLogs.evaluate(button => button === document.activeElement));
   assert.deepEqual(logReads.splice(0), ['web']);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes.at(-1), [restartPath, restartParams]);
   stale = false;
   await page.setViewportSize({ width: 1366, height: 900 });
-  await click('Restart', env('storefront'));
-  assert.equal(writes.length, 2);
-  await confirm('Restart service', restartPath, restartParams);
-  await click('Stop', env('storefront'));
-  await confirm('Stop environment', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) });
+  await direct('Restart', restartPath, restartParams, env('storefront'));
+  await direct('Stop', '/api/workspaces/' + workspaceId(1) + '/down', { run: workspaceId(101) }, env('storefront'));
 
   const beforeStart = writes.length;
   assert.equal(beforeStart, 4);
@@ -1060,7 +1045,6 @@ try {
   await click('Stop', env('storefront'));
   await dialog.getByText(/cannot undo changes/).waitFor();
   await by('Cancel teardown', dialog).waitFor();
-  assert.equal(await by('Stop environment', dialog).count(), 0);
   await click('Cancel', dialog);
   logList = { names: ['build', 'hooks_teardown', 'teardown'], partial: false };
   await click('Logs', env('storefront'));
@@ -1123,6 +1107,13 @@ try {
   plan.digest = 'digest-2';
   await click('Start', env('docs'));
   await confirm('Start environment', docs + 'up', { digest: plan.digest });
+  // The same commands start again with one click. Changed ones need a review.
+  const firstData = plan.data;
+  plan.started = true;
+  plan.data = { ...firstData, retention_review: null, resource: { ...(firstData.resource || {}), setup: { status: 'completed' } } };
+  await direct('Start', docs + 'up', { digest: plan.digest }, env('docs'));
+  plan.started = false;
+  plan.data = firstData;
   const snapshots = [
     { name: 'initial', workspace: workspaceId(44), path: '/home/ari/original' },
     { name: 'second', workspace: workspaceId(45), path: '/home/ari/' + bad }
@@ -1774,19 +1765,15 @@ try {
   await chooseColor('Blue');
   assert.deepEqual(writes.at(-1), ['/api/preferences', { share_on_start: false, colors: { storefront: 2 } }]);
   await page.locator('#shortcuts [data-project="storefront"].tone-2').waitFor();
-  // Sharing every app needs a review to turn on, and none to turn off.
+  // One click turns sharing on start on or off.
   state.capabilities.tailnet = true;
   await nav('Sharing');
   await click('Refresh');
   const standing = page.getByRole('switch', { name: 'Share apps on Tailscale when they start' });
   const beforeStanding = writes.length;
   await standing.click();
-  await dialog.getByText(/A new browser still has to ask/).waitFor();
-  await click('Cancel', dialog);
-  assert.equal(writes.length, beforeStanding);
-  await standing.click();
-  await click('Share when apps start', dialog);
   await page.locator('.switch[aria-checked="true"]').waitFor();
+  assert.equal(writes.length, beforeStanding + 1);
   assert.deepEqual(writes.at(-1), ['/api/preferences', { share_on_start: true, colors: { storefront: 2 } }]);
   await standing.click();
   await page.locator('.switch[aria-checked="false"]').waitFor();
@@ -1817,9 +1804,6 @@ try {
   await tab('services');
   await target.getByText('Who can open it', { exact: true }).waitFor();
   assert.equal(await by('Share on Tailscale', target).count(), 0);
-  await click('End sharing', target);
-  await dialog.getByText(exampleShare.url, { exact: true }).waitFor();
-  await click('Cancel', dialog);
   // Expiry withdraws the link at once. Simulate resuming a suspended tab.
   const expire = selector => page.evaluate(([until, selector]) => {
     const clock = Date.now;
@@ -1860,31 +1844,35 @@ try {
   assert(await revoke.evaluate(button => document.activeElement === button));
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
-  await click('Approve browser');
-  await dialog.getByText('237-761', { exact: true }).waitFor();
-  await dialog.getByText('192.168.50.9', { exact: true }).waitFor();
-  await dialog.getByText(exampleShare.url, { exact: true }).waitFor();
-  await noOverflow();
-  await confirm('Approve browser', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'approve' });
-  await click('Deny request');
-  await confirm('Deny request', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'deny' });
-  await click('Revoke access');
+  await page.getByText('Approve only if the other person sees the same code.').waitFor();
+  await direct('Approve browser', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'approve' });
+  await direct('Deny request', manage + 'visitor', { ...end, visitor: exampleVisitors[0].id, decision: 'deny' });
   // Simulate a slow state read after the server advances the revision.
   // End sharing must never be offered against the pre-revocation state.
   reloading = { awaiting: Promise.withResolvers(), release: Promise.withResolvers() };
-  const revoked = confirm('Revoke access', manage + 'visitor', { ...end, visitor: exampleVisitors[1].id, decision: 'revoke' });
+  const revoked = direct('Revoke access', manage + 'visitor', { ...end, visitor: exampleVisitors[1].id, decision: 'revoke' });
   try {
-    await Promise.race([reloading.awaiting.promise, revoked.then(() => assert.fail('closed before state refresh'))]);
-    assert.equal(await dialog.getAttribute('aria-busy'), 'true');
-    assert(await by('Revoke access', dialog).isDisabled());
+    await reloading.awaiting.promise;
+    const during = writes.length;
+    await click('End sharing');
+    await page.waitForTimeout(100);
+    assert.equal(writes.length, during);
   } finally {
     reloading.release.resolve();
     await revoked;
     reloading = null;
   }
   await page.setViewportSize({ width: 1366, height: 900 });
-  await click('End sharing');
-  await confirm('End sharing', manage + 'unshare', end);
+  await direct('End sharing', manage + 'unshare', end);
+  // The owner's paired device needs no approval and has nothing to revoke.
+  exampleVisitors.push({ id: workspaceId(977), peer: 'tsnet/T1/n-laptop/7', own: true, state: 'active', code: null,
+    request_expires_in: null, access_expires_in: null, last_app_response: null });
+  const revocable = await by('Revoke access').count();
+  await click('Refresh');
+  await page.getByText('Your paired device', { exact: true }).waitFor();
+  await page.getByText('n-laptop', { exact: true }).waitFor();
+  assert.equal(await by('Revoke access').count(), revocable);
+  exampleVisitors.pop();
   workspaces[0].shares = [];
   workspaces[0].endpoints[0].share = null;
 
@@ -2111,9 +2099,7 @@ try {
   await page.setViewportSize({ width: 320, height: 568 });
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
-  await click('Share on Tailscale', pairedShareAction);
-  await dialog.getByText('Until stopped', { exact: true }).waitFor();
-  await confirm('Share on Tailscale', manage + 'share', { run, service: 'web', audience: 'tailnet' });
+  await direct('Share on Tailscale', manage + 'share', { run, service: 'web', audience: 'tailnet' }, pairedShareAction);
   await heading('storefront');
   await env('storefront').getByText(/Checking the device, route and certificate/).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Open shared app', exact: true }).count(), 0);
@@ -2128,9 +2114,7 @@ try {
   await nav('Projects');
   await click('Refresh');
   await page.locator('a[href*=".example.test"]').waitFor({ state: 'detached' });
-  await click('Share to open here', env('storefront'));
-  await by('Share on Tailscale', dialog).waitFor();
-  await click('Cancel', dialog);
+  await by('Share to open here', env('storefront')).waitFor();
   await openCheckout(1);
   const expandedShop = env('storefront');
   const right = bounds => bounds.x + bounds.width;
@@ -2144,7 +2128,13 @@ try {
   assert.equal(await service.count(), 1);
   const address = service.locator('.address').nth(1).locator('.reach-name');
   const shareAction = by('Share on Tailscale', service);
-  assert(Math.abs(center(await address.boundingBox()) - center(await shareAction.boundingBox())) < 1);
+  await shareAction.waitFor();
+  // Measure both at once. A state read can replace the card in between.
+  assert(await service.evaluate(row => {
+    const middle = node => { const box = node.getBoundingClientRect(); return box.y + box.height / 2; };
+    const share = [...row.querySelectorAll('button')].find(node => node.textContent === 'Share on Tailscale');
+    return Math.abs(middle(row.querySelectorAll('.address')[1].querySelector('.reach-name')) - middle(share)) < 1;
+  }));
   assert.equal(await service.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(await serviceCard.locator('.address').first().getByText('Published', { exact: true }).count(), 0);
   const startup = expandedShop.locator('.service-group').filter({ has: page.locator('.run-hooks') });

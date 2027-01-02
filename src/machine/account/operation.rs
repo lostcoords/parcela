@@ -192,6 +192,26 @@ pub(super) enum LaunchFrom<'a> {
     Dashboard(Box<super::dashboard::Stamp>, &'a str),
 }
 
+/// The configuration the owner last started. The dashboard reviews commands
+/// again only after they change.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Started {
+    digest: String,
+}
+
+impl Started {
+    fn record(root: &Path, document: &str) -> Result<()> {
+        let digest = crate::machine::policy::digest(document.as_bytes());
+        private::write_json(&root.join("started.json"), &Self { digest })
+    }
+
+    pub(super) fn matches(root: &Path, digest: &str) -> Result<bool> {
+        Ok(catalog::optional::<Self>(&root.join("started.json"))?
+            .is_some_and(|started| started.digest == digest))
+    }
+}
+
 pub(super) struct Start {
     pub id: Uuid,
     pub run: Uuid,
@@ -314,6 +334,9 @@ impl Agent {
             }
         };
         let (document, manifest) = item.checkout.confirmed(digest)?;
+        if teardown.is_none() {
+            Started::record(&root, &document)?;
+        }
         ensure!(
             digest.is_none() || manifest.compose().is_none(),
             "compose_cli_required: review the Compose file and start from the owner terminal"
@@ -376,6 +399,7 @@ impl Agent {
                 checkout: item.checkout,
                 allocation,
                 local_port: self.port,
+                lan_port: Some(self.lan_port),
                 default_service: manifest
                     .default_service
                     .clone()
@@ -919,6 +943,7 @@ mod tests {
                 ports: Default::default(),
             },
             local_port: 1443,
+            lan_port: None,
             default_service: None,
             lan_candidate: false,
             tailnet_candidates: Default::default(),

@@ -56,6 +56,10 @@ pub struct Change {
     pub original_units: files::Documents,
     pub request: Option<Request>,
     pub next: Option<Deployment>,
+    /// Earlier builds of this same install, such as one that couldn't start.
+    /// Their files may still be in place until the next attempt finishes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempted: Vec<Deployment>,
     pub proofs: BTreeMap<Uuid, String>,
     /// Restarting after an atomic key replacement must not rotate twice.
     pub rotate_from: Option<String>,
@@ -81,6 +85,13 @@ pub struct Journal {
     boot: Option<Uuid>,
     #[cfg(target_os = "linux")]
     retired_groups: BTreeSet<u32>,
+}
+
+fn digests(machine: &Machine) -> Result<BTreeMap<String, String>> {
+    Ok(super::provision::documents(machine)?
+        .into_iter()
+        .map(|(path, text)| (path, digest(text.as_bytes())))
+        .collect())
 }
 
 impl Journal {
@@ -151,9 +162,11 @@ impl Journal {
     }
 
     pub fn owned(&self) -> impl Iterator<Item = &Deployment> {
-        self.installed
-            .iter()
-            .chain(self.pending.iter().filter_map(|p| p.next.as_ref()))
+        self.installed.iter().chain(
+            self.pending
+                .iter()
+                .flat_map(|p| p.attempted.iter().chain(&p.next)),
+        )
     }
 
     pub fn fence(&self) -> Result<Option<Fence>> {
@@ -194,7 +207,12 @@ impl Journal {
         let transition = digest(&serde_json::to_vec(&(
             old,
             &previous.sha256,
-            next.map(|d| (&d.machine, &d.sha256)),
+            // A corrected build continues the change that is already fenced.
+            pending
+                .attempted
+                .first()
+                .or(next)
+                .map(|d| (&d.machine, &d.sha256)),
         ))?);
         Ok(Some(Fence {
             installation: old.id,
@@ -245,7 +263,7 @@ impl Journal {
                     && opts.is_some_and(|o| o.policy.is_none()),
             "use --rotate-intermediate on its own after installation"
         );
-        if let Some(change) = &self.pending {
+        if let Some(change) = &mut self.pending {
             ensure!(
                 !rotate || change.rotate_from.is_some() || change.stage != Stage::Applied,
                 "commit the applied installation before rotating"
@@ -260,13 +278,17 @@ impl Journal {
                     "uninstall"
                 }
             );
-            ensure!(
-                change
-                    .next
-                    .as_ref()
-                    .is_none_or(|item| item.sha256 == sha256),
-                "resume with the same staged administrator executable"
-            );
+            if let Some(item) = change.next.as_mut()
+                && item.sha256 != sha256
+            {
+                ensure!(
+                    matches!(change.stage, Stage::Provisioning | Stage::Ready),
+                    "resume with the same staged administrator executable"
+                );
+                change.attempted.push(item.clone());
+                item.sha256 = sha256.into();
+                item.documents = digests(&item.machine)?;
+            }
             return Ok(());
         }
         #[cfg(target_os = "linux")]
@@ -305,10 +327,7 @@ impl Journal {
             super::enrollment::verify(self.tailnet_enrollment.as_ref(), &machine)?;
             proofs = tokens;
             Some(Deployment {
-                documents: super::provision::documents(&machine)?
-                    .into_iter()
-                    .map(|(path, text)| (path, digest(text.as_bytes())))
-                    .collect(),
+                documents: digests(&machine)?,
                 machine,
                 sha256: sha256.into(),
                 fingerprint: self
@@ -357,6 +376,7 @@ impl Journal {
             rotate_from,
             request,
             next,
+            attempted: Vec::new(),
             proofs,
         });
         Ok(())

@@ -330,12 +330,16 @@ impl Database {
         list(&self.conn, p, Some(owner))
     }
 
-    pub fn monitors(&self, p: &Policy) -> Result<Vec<Monitor>> {
+    pub fn paired(&self, p: &Policy) -> Result<Vec<(Uuid, Monitor)>> {
         Ok(list(&self.conn, p, None)?
             .into_iter()
             .filter(|s| s.phase == Phase::Active)
-            .map(|s| s.monitor)
+            .map(|s| (s.binding.scope().enrollment(), s.monitor))
             .collect())
+    }
+
+    pub fn monitors(&self, p: &Policy) -> Result<Vec<Monitor>> {
+        Ok(self.paired(p)?.into_iter().map(|(_, m)| m).collect())
     }
 
     pub fn reconcile(&mut self, p: &Policy, owner: Uuid, local: &[Status]) -> Result<Vec<Binding>> {

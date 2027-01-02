@@ -67,14 +67,23 @@ impl Peer {
         self.user.get()
     }
 
-    /// Both address families share an identity only while the transport
-    /// continuously verifies it. A rejoining peer must pair again.
+    /// One continuously verified connection of this device.
     pub fn identity(&self) -> String {
         format!(
             "tsnet/{}/{}/{}/{}",
             self.tailnet, self.node, self.user, self.incarnation
         )
     }
+
+    /// The device and user Tailscale verified, across reconnections. App
+    /// visitors keep their approval when a laptop sleeps.
+    pub fn device(&self) -> String {
+        device(&self.tailnet, &self.node, self.user.get())
+    }
+}
+
+pub(crate) fn device(tailnet: &str, node: &str, user: u64) -> String {
+    format!("tsnet/{tailnet}/{node}/{user}")
 }
 
 pub struct Evidence {
@@ -657,7 +666,12 @@ impl Target {
         Some((
             policy::Sni::private(name)?,
             evidence.source.ip(),
-            evidence.peer.identity(),
+            // A preview stays with the exact connection that was reviewed.
+            if matches!(self.destination, Destination::Preview { .. }) {
+                evidence.peer.identity()
+            } else {
+                evidence.peer.device()
+            },
         ))
     }
 }

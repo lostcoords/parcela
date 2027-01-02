@@ -39,7 +39,6 @@ pub(super) struct Shortcut {
 impl Registry {
     pub(crate) fn dashboard_shortcut(
         &self,
-        primary: &Registry,
         select: impl Fn(Choice<'_>) -> Target + Send + Sync + 'static,
     ) -> Result<()> {
         let mut names = self.names.write().expect("route directory");
@@ -47,8 +46,8 @@ impl Registry {
         // No Claim is issued. A project cannot bind, update or retire this
         // entry. It also cannot consume the user's control stream allowance.
         let binding = Binding::Shortcut(Arc::new(Shortcut {
-            primary: Arc::downgrade(&primary.names),
-            port: primary.port,
+            primary: Arc::downgrade(&self.names),
+            port: self.port,
             select: Box::new(select),
         }));
         let entry = Entry::new(binding, Uuid::nil(), Uuid::nil(), Arc::new(Limits::new(1)));
@@ -273,12 +272,8 @@ mod tests {
         };
         let owner = Uuid::new_v4();
         assert!(registry.reserve(HOST, owner, Uuid::new_v4(), 1).is_err());
-        registry.dashboard_shortcut(&registry, move |_| Target::Open(owner, "a".repeat(64)))?;
-        assert!(
-            registry
-                .dashboard_shortcut(&registry, |_| Target::Choose)
-                .is_err()
-        );
+        registry.dashboard_shortcut(move |_| Target::Open(owner, "a".repeat(64)))?;
+        assert!(registry.dashboard_shortcut(|_| Target::Choose).is_err());
         let entry = registry.entry(HOST).unwrap();
         let shortcut = entry.reservation.shortcut.as_ref().unwrap();
         let active = || shortcut.handle(request("GET", "/", ""), 443);

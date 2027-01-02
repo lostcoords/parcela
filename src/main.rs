@@ -19,7 +19,12 @@ fn main() {
     #[cfg(not(all(feature = "native-tailnet", target_os = "linux")))]
     let activated = cfg!(target_os = "linux") && std::env::args_os().skip(1).eq(["__edge"]);
     #[cfg(not(all(feature = "native-tailnet", target_os = "linux")))]
-    let clean = close_inherited_descriptors(if activated { 4 } else { 2 });
+    let clean = close_inherited_descriptors(match std::env::var("LISTEN_FDS").as_deref() {
+        // One pair of listeners, or two when 443 is on.
+        Ok("2") if activated => 4,
+        Ok("4") if activated => 6,
+        _ => 2,
+    });
     if let Err(error) = clean {
         parcela::paint::Paint::note(&format!("cannot release inherited descriptors: {error}"));
         std::process::exit(1);

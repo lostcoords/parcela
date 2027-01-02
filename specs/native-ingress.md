@@ -61,7 +61,7 @@ parcela trust
 
 1. Preflight platform, executable ownership, previous installations, ports and state. Print affected accounts, services, filesystem locations, network audiences and any conflicts before changing the machine. Support `install --plan` without writes.
 2. Provision the root-owned executable and service definitions. Start the machine HTTPS service under a dedicated low-privilege identity and provision a separate local issuer. Register Alice explicitly. Project commands never inherit installation privileges. Installs are idempotent. A second invocation cannot replace another user's registration.
-3. Reserve the primary local HTTPS port on exact loopback addresses. Default to 1443. The operator may explicitly choose 443 for all local names or add a second pair on 443 exclusively for the dashboard shortcut. Preflight both address families, wildcard listeners and socket activation. Leave port 80 and existing proxies untouched. Refuse a collision and explain the alternatives. A chosen 443 can block a future wildcard proxy even with no apps running. See [listener options and the current Tower and Mac routes](native-ingress-urls.md#listener-options).
+3. Reserve the primary local HTTPS port on exact loopback addresses. Default to 1443. The operator may explicitly choose 443 for all local names or add a second pair on 443 beside the main port, so that local addresses need no port. Preflight both address families, wildcard listeners and socket activation. Leave port 80 and existing proxies untouched. Refuse a collision and explain the alternatives. A chosen 443 can block a future wildcard proxy even with no apps running. See [listener options and the current Tower and Mac routes](native-ingress-urls.md#listener-options).
 4. Explain trust and display the CA fingerprint. Only `parcela trust` on a terminal with explicit OS approval installs trust. Declining leaves HTTPS available for clients using the exported CA. Automation receives instructions, never an interactive trust attempt.
 5. `parcela doctor` verifies compatibility, account registration, service reachability, listener, certificate and trust status. It separates required failures from optional integrations.
 
@@ -219,7 +219,7 @@ Remote management is a separate permission from visiting an app. A teammate can 
 
 ### Tailnet names with or without a domain
 
-The developer always runs `parcela share tailnet`. Choose one naming policy at installation. Both options preserve HTTPS on 443 and the app at `/`. Both require a permitted peer, explicit sharing and browser approval. Neither opens a LAN port.
+Choose one naming policy at installation. Both options preserve HTTPS on 443 and the app at `/`. Both require a permitted peer. The owner's paired devices enter at once and other browsers need approval. Neither opens a LAN port.
 
 | Operator setup | What happens on the first share | Later runs |
 | --- | --- | --- |

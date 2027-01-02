@@ -1,6 +1,6 @@
 # Share one service
 
-Start the app locally. When someone needs to open it, choose one HTTP service and approve their browser. A project file can't publish an app.
+Share an app with your own devices or with people you approve. Nothing becomes public on the internet, and a project file can't publish an app.
 
 Private sharing is optional in the Linux pilot. Check `parcela doctor` for the networks your installation supports. The default build serves local apps only.
 
@@ -10,7 +10,7 @@ Private sharing is optional in the Linux pilot. Check `parcela doctor` for the n
 
 A development server can expose source code or let a visitor change data. Use disposable inputs and only approve people you trust with the app's normal actions.
 
-In the [dashboard](/docs/dashboard), open **Projects** and select a checkout. Under **Services**, each web service lists the places it can be opened from. Choose **Share on LAN** or **Share on Tailscale**. Review the address before confirming. After confirmation, the same row shows the shared link, and visitor requests appear below it. Once a tailnet share is published, use **Open shared app** to start a request from your own browser.
+In the [dashboard](/docs/dashboard), open **Projects** and select a checkout. Under **Services**, each web service lists the places it can be opened from. Choose **Share on Tailscale** or **Share on LAN**. The same row then shows the shared link, and visitor requests appear below it. Once a tailnet share is published, **Open shared app** opens it on your paired device.
 
 From the terminal, run `parcela up` if needed. Use `parcela status` to find the service name. The examples use `web`. Run one sharing command for the network you intend to use.
 
@@ -39,11 +39,15 @@ Neither option changes Tailscale Serve on the host. Parcela doesn't use Funnel. 
 parcela share tailnet web
 ```
 
-To share every app as soon as it starts, open **Sharing** in the dashboard and turn on **Share apps on Tailscale when they start**. It's off by default. Each new browser still needs your approval. If you end a share, it stays ended until the app starts again.
+If your account can share on Tailscale, each app is shared when it starts. Only your paired devices can open it until you approve someone. To share by hand instead, open **Sharing** in the dashboard and turn off **Share apps on Tailscale when they start**. If you end a share, it stays ended until the app starts again.
 
 A private domain is the easier choice once you share more than a couple of apps. Each Tailscale Service needs its own approval from a tailnet administrator. With a domain, a new app needs none.
 
 Before sharing, run `parcela --json status` and check the service's `tailnet_candidate`. This is the address a share would use. Knowing it early lets your app prepare its allowed hosts and callback URLs. Changing the planned origin can require a reviewed restart. Parcela preserves the real request hostname.
+
+## Open it on your own devices
+
+A device you [paired with your dashboard](/docs/shared-machines#pair-a-browser-over-ssh) opens your apps on Tailscale right away, in any browser. If you revoke that device, its access to your apps ends too.
 
 ## Approve a visitor
 
@@ -52,7 +56,7 @@ Before sharing, run `parcela --json status` and check the service's `tailnet_can
 3. In `parcela ui`, open **Sharing**. It lists every shared app. The same requests appear beside the service in its checkout. Check the workspace, service and requesting device. Compare the code with the visitor through a channel you already trust.
 4. Approve the matching request. The visitor chooses **Open app** and signs in to the application if it asks.
 
-Copying the URL doesn't transfer an approval. Even a [paired dashboard browser](/docs/shared-machines#pair-a-browser-over-ssh) needs its own grant for the app.
+On Tailscale the approval lasts until you revoke it, including after the app restarts. It belongs to that browser on that device, so copying the URL doesn't pass it on. On the LAN an approval ends with the share.
 
 ## Check the response
 

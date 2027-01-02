@@ -21,6 +21,32 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Remembered access, port 443 and faster checks on 2027-01-03
+
+- **N11, isolated Linux VM.** `scripts/check-native-device-vm --apps` passed
+  on Linux x86-64 with the synthetic SDK. A device paired with the owner's
+  dashboard opened that owner's app without a request, and the other owner's
+  app refused it. A browser on another device needed approval and kept it
+  after the share ended and started again. After revocation it was refused in
+  the next share too. A refused proof on a second device is a unit test.
+- **Two loopback ports, fixture only.**
+  `tests/fixtures/hmr/check-dashboard-alias.mjs` passed. Both ports served the
+  same names and certificates from one listener.
+- **Tower pilot.** The first installation with port 443 failed to start. The
+  startup cleanup closed the second pair of sockets, and the journal accepted
+  only the same broken build. Both are fixed: the cleanup keeps the number of
+  sockets systemd passed, and a corrected build can finish an interrupted
+  installation. Tower then answered on 443 and 1443. The VM policy now turns
+  on both ports. A private domain serves one app on the real tailnet. From
+  the paired Mac, `curl` followed the short name to the app and loaded its
+  page and stylesheet without an approval. No browser check was recorded,
+  and no other person's device has asked for access.
+- **N8, fixture only.** `tests/fixtures/hmr/check-dashboard.mjs` covers the
+  actions that no longer ask for confirmation.
+- CI now runs the checks that need no compiler first, then Linux, then macOS.
+  The new order has not run on GitHub yet.
+- **Not run.** The other VM modes and macOS as a host.
+
 ## Sharing on start and the connection map on 2027-01-02
 
 - **N11, isolated Linux VM.** `scripts/check-native-device-vm --apps` passed

@@ -287,17 +287,14 @@ mod tests {
     fn property_lists_have_explicit_roles_and_only_the_exact_loopback_pair() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut policy = machine();
-        for (port, dashboard_443) in [
+        for (port, https_443) in [
             (443, false),
             (1443, false),
             (38436, false),
             (443, true),
             (1443, true),
         ] {
-            policy.local = Local {
-                port,
-                dashboard_443,
-            };
+            policy.local = Local { port, https_443 };
             for (path, data) in documents(&policy) {
                 let file = dir.path().join(Path::new(&path).file_name().unwrap());
                 fs::write(&file, data)?;
@@ -331,10 +328,7 @@ mod tests {
                 assert_eq!(plist["HardResourceLimits"]["Core"], 0);
                 assert_eq!(plist["Sockets"].as_object().unwrap().len(), 1);
                 let sockets = plist["Sockets"]["HTTPS"].as_array().unwrap();
-                assert_eq!(
-                    sockets.len(),
-                    if port != 443 && dashboard_443 { 4 } else { 2 }
-                );
+                assert_eq!(sockets.len(), if port != 443 && https_443 { 4 } else { 2 });
                 for (index, entry) in sockets.iter().enumerate() {
                     let (family, addr) = [("IPv4", "127.0.0.1"), ("IPv6", "::1")][index % 2];
                     assert_eq!(entry["SockNodeName"], addr);

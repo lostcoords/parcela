@@ -114,8 +114,8 @@ fn details(view: View, value: &Value, removing: bool, title: &str, mut summary: 
     }
     summary.push(("Revision", text(&value["revision"])));
     summary.push(("Loopback HTTPS", list(&value["local"]["addresses"])));
-    if let Some(addresses) = value["local"].get("dashboard_addresses") {
-        summary.push(("Dashboard only", list(addresses)));
+    if let Some(addresses) = value["local"].get("addresses_443") {
+        summary.push(("Also without a port", list(addresses)));
     }
     if let Some(warning) = value["port_change"].as_str() {
         summary.push(("Previous port", text(&value["previous_port"])));
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn install_plan_preserves_risks_and_enrollment_details() {
         let mut value = plan();
-        value["local"]["dashboard_addresses"] = json!(["127.0.0.1:443", "[::1]:443"]);
+        value["local"]["addresses_443"] = json!(["127.0.0.1:443", "[::1]:443"]);
         value["previous_port"] = json!(443);
         value["port_change"] = json!("Browser origins will change.");
         value["rotate_intermediate"] = json!(true);
@@ -476,7 +476,7 @@ mod tests {
             "Install plan",
             "No changes made",
             "[::1]:1443",
-            "Dashboard only",
+            "Also without a port",
             "[::1]:443",
             "Previous port",
             "Browser origins will change.",

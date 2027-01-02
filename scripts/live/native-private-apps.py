@@ -62,6 +62,40 @@ def request(slot, name, authority=None, peer=1):
                 conn.close()
 
 
+def visit(slot, name, path="/", cookie=None, *, post=False, peer=3):
+    context = ssl.create_default_context(cafile=ROOT)
+    context.set_alpn_protocols(["http/1.1"])
+    headers = {"Host": name, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if post:
+        headers.update({"Origin": "https://" + name, "Sec-Fetch-User": "?1", "Sec-Fetch-Site": "same-origin",
+                        "Content-Type": "application/x-www-form-urlencoded"})
+    with socket.create_connection(("127.0.0.1", port(slot, peer)), timeout=3) as raw:
+        with context.wrap_socket(raw, server_hostname=name) as tls:
+            conn = http.client.HTTPConnection(name, timeout=3)
+            conn.sock = tls
+            conn.request("POST" if post else "GET", path, headers=headers)
+            response = conn.getresponse()
+            return response.status, response.read(), response.headers.get_all("Set-Cookie") or []
+
+
+def approved_guest(owner, slot, name):
+    """Another person's device. It asks, and the owner compares its code."""
+    status, _, cookies = visit(slot, name)
+    offer = cookies[0].split(";")[0]
+    assert status == 403
+    status, page, _ = visit(slot, name, "/_parcela/request", offer, post=True)
+    assert status == 202
+    owner.step("app-approve", re.search(b"<output>([^<]+)</output>", page).group(1).decode())
+    status, _, cookies = visit(slot, name, "/_parcela/enter", offer, post=True)
+    access, = [c for c in cookies if c.startswith("__Host-parcela-access=")]
+    assert status == 303 and "SameSite=Lax" in access
+    access = access.split(";")[0]
+    assert visit(slot, name, cookie=access)[0] == 200
+    return access
+
+
 def unavailable(slot, host):
     try:
         request(slot, host)
@@ -146,17 +180,17 @@ def browser_access(host, login, assignment, slot, *, zone=None, change_dns=None)
         assert share(login) == current
         owner.step("app-offer")
         owner.step("app-open")
-        assert request(slot, name, peer=3) == 403
+        guest = approved_guest(owner, slot, name)
         owner.step("app-reject")
         print("PASS paired dashboard separates app 200 and 403 from peer denial, without remote verification")
-        print("PASS paired dashboard and copied app URL require independent approval, cookie isolation and SSE")
+        print("PASS the owner's paired device opens its app at once, and another device needs approval")
         if zone:
             renewal(owner, login, zone, current)
         owner.step("app-revoke")
-        owner.step("app-lost")
-        owner.step("app-denied")
+        assert visit(slot, name, cookie=guest)[0] == 403
+        owner.step("app-live")
         owner.step("state")
-        owner.step("app-open")
+        revoked, guest = guest, approved_guest(owner, slot, name)
         before = time.monotonic()
         stop_grant(login, run, slot, name, pid)
         owner.step("app-lost")
@@ -165,18 +199,23 @@ def browser_access(host, login, assignment, slot, *, zone=None, change_dns=None)
         owner.step("state")
         successor = share(login)
         assert current["id"] != successor["id"]
-        owner.step("app-denied")
+        # An approval belongs to the app and that one device, not the share.
+        assert visit(slot, name, cookie=guest)[0] == 200
+        assert visit(slot, name, cookie=revoked)[0] == 403
+        owner.step("app-open")
         if change_dns:
-            owner.step("app-open")
             change_dns()
             poll(lambda: cli(login, "status")["shares"][0]["state"] == "private_dns_unavailable")
             owner.step("app-lost")
             owner.step("app-dns-issue")
             assert unavailable(slot, name)
             owner.step("state")
+        else:
+            # Revoking also forgets the browser for the next share.
+            owner.step("app-revoke")
         stop_grant(login, run, slot, name, pid)
     print("PASS", "Service" if slot else "operator domain",
-          "revocation, confirmed withdrawal, no cookie reuse and unchanged local PID")
+          "revocation, confirmed withdrawal, remembered approval and unchanged local PID")
 
 
 def operator_zone(suffix):
@@ -198,18 +237,18 @@ def install_leaf(zone, host):
         path.chmod(0o600)
 
 
-def standing(login, name, run):
-    """Standing consent shares each service once per run, and only for its owner."""
+def share_on_start(login, on):
     origin, headers = accounts.dashboard(login)
+    accounts.request(origin, "/api/preferences", {"share_on_start": on, "colors": {}}, headers=headers)
 
-    def consent(on):
-        accounts.request(origin, "/api/preferences", {"share_on_start": on, "colors": {}}, headers=headers)
 
+def standing(login, name, run):
+    """Sharing on start covers each service once per run, and only for its owner."""
     def automatic():
         poll(lambda: cli(login, "status")["shares"])
         return expect(login)
 
-    consent(True)
+    share_on_start(login, True)
     assert automatic()["url"] == "https://" + name
     assert not cli(login, "unshare", "--if-run", run)["shares"]
     time.sleep(8)
@@ -220,9 +259,9 @@ def standing(login, name, run):
     pid = accounts.check_app(login, {**state, "shares": []})
     assert automatic()["run"] == state["run"] != run
     assert not cli("alice", "status")["shares"]
-    consent(False)
+    share_on_start(login, False)
     assert not cli(login, "unshare", "--if-run", state["run"])["shares"]
-    print("PASS standing consent shares once per run and leaves an ended share and another owner alone")
+    print("PASS sharing on start happens once per run and leaves an ended share and another owner alone")
     return name, pid, state["run"]
 
 
@@ -238,6 +277,11 @@ def services():
     assert not local["shares"] and not local["endpoints"][0].get("tailnet_candidate")
     pid = accounts.check_app("alice", local)
     assert "tailnet_not_permitted" in cli("alice", "share", "tailnet", "web", success=False)["error"]
+    # Sharing starts on its own by default. These checks share by hand.
+    cli("bob", "up")
+    for login in PEERS:
+        share_on_start(login, False)
+    cli("bob", "down")
     policy.update(apps=PEERS)
     apply(policy)
     same_local("alice", pid)

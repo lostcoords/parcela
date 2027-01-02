@@ -3,9 +3,13 @@
 //! Only a fresh pulse can promote the prepared alias to a pairing offer.
 use super::*;
 use crate::machine::{
-    edge::device::{
-        Service,
-        apps::{Grant, Prepared},
+    edge::{
+        device::{
+            Service,
+            apps::{Grant, Prepared},
+        },
+        guests::AppGuests,
+        store::Store,
     },
     ipc,
 };
@@ -16,6 +20,7 @@ const SETUP: Duration = Duration::from_secs(120);
 pub(super) struct Pending {
     reply: Receiver<Result<Prepared>>,
     invite: Invitation,
+    guests: Arc<AppGuests>,
     drains: Arc<super::super::drains::Drains>,
     grant: Grant,
     started: u64,
@@ -57,7 +62,7 @@ impl Pending {
         let pairing = route
             .claim()
             .bind(self.invite.publication, Arc::new(app), Access::Paired)
-            .and_then(|lease| lease.pair_until_stopped())
+            .and_then(|lease| lease.pair_until_stopped(self.guests.clone()))
             .map_err(|_| "private_route_lost")?;
         self.drains.track(
             self.grant.owner,
@@ -76,6 +81,7 @@ impl Directory {
     pub(in crate::machine::edge) fn invite_tailnet(
         &self,
         device: &Service,
+        store: &Store,
         machine: &Machine,
         owner: Uuid,
         invite: Invitation,
@@ -118,6 +124,12 @@ impl Directory {
                 drains: self.drains.clone(),
                 grant,
                 reply,
+                guests: Arc::new(AppGuests {
+                    owner,
+                    binding: invite.name.binding,
+                    devices: device.devices(),
+                    store: store.clone(),
+                }),
                 invite,
                 started,
             }),

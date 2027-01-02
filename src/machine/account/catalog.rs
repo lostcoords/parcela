@@ -62,6 +62,9 @@ pub struct Launch {
     pub checkout: Checkout,
     pub allocation: Allocation,
     pub local_port: u16,
+    /// The network listener always uses the main port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_port: Option<u16>,
     /// Present the environment URL first without reparsing a project on every status poll.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_service: Option<String>,
@@ -265,7 +268,7 @@ impl Launch {
         for (service, (local, _)) in &self.allocation.endpoints {
             let mut origins = Vec::new();
             if self.lan_candidate {
-                origins.push(local.lan()?.url(self.local_port));
+                origins.push(local.lan()?.url(self.lan_port.unwrap_or(self.local_port)));
             }
             if let Some(candidate) = self.tailnet_candidates.get(service) {
                 origins.push(candidate.clone());
@@ -1044,6 +1047,7 @@ mod tests {
                 ports: Default::default(),
             },
             local_port: 1443,
+            lan_port: None,
             default_service: None,
             lan_candidate: false,
             tailnet_candidates: Default::default(),

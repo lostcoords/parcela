@@ -29,7 +29,8 @@ Some version managers put a small launcher called a shim on `PATH`. If it looks 
 | Work on this machine | An enrolled login and a local browser. |
 | Open one app on a phone | A [private LAN grant](/docs/sharing#share-on-the-lan) and approval for that browser. |
 | Manage a headless host | A private device, account permission and a browser paired with that account. |
-| Open the managed app from another laptop | A separate [tailnet grant](/docs/sharing#share-on-a-tailnet) and visitor approval. |
+| Open your app from your own laptop | A browser paired with your account. The app must be [shared on the tailnet](/docs/sharing#share-on-a-tailnet). |
+| Let someone else open it | The same share and your approval for their browser. |
 
 The CLI selects checkouts on the computer where you run it. Installing Parcela on a laptop doesn't register a second machine or give the laptop control over it.
 
@@ -52,7 +53,7 @@ The administrator [enrolls the Linux server](https://github.com/lostcoords/parce
 3. With the link, select **Approve this browser** in the browser. With the short code, check the account, device and network identity in the terminal and type the comparison code shown in the browser. Press Enter without a code to cancel the comparison.
 4. The dashboard opens automatically. Bookmark that address and close SSH. To find the address again, run `ssh HOST parcela ui`.
 
-![Approve a browser over SSH once. Only that browser profile on the same device can reopen the dashboard. Visitors need their own app approval.](../diagrams/native-private.mmd)
+![Approve a browser over SSH once. Only that browser profile on the same device can reopen the dashboard. Other people need your approval to open an app.](../diagrams/native-private.mmd)
 
 The dashboard checks the browser and device again when a session expires. **Sign out** stops automatic sign-in. Choose **Open dashboard** to return. To end permission permanently, revoke the approval below.
 

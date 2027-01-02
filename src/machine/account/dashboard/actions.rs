@@ -35,12 +35,23 @@ mod tests;
 const TONES: u8 = 8;
 
 /// The owner's dashboard choices. A project can't supply any of them.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::machine::account) struct Preferences {
-    /// Standing consent to share each service on the tailnet once per run.
+    /// Share each service on the tailnet once per run. Only the owner's own
+    /// devices can open it without approval. An account without private
+    /// access shares nothing.
     pub(in crate::machine::account) share_on_start: bool,
     colors: BTreeMap<String, u8>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            share_on_start: true,
+            colors: BTreeMap::new(),
+        }
+    }
 }
 
 impl Preferences {
@@ -52,8 +63,7 @@ impl Preferences {
         Ok(catalog::optional(&Self::path(account))?.unwrap_or_default())
     }
 
-    fn save(&self, account: &Account, tailnet: bool) -> Result<()> {
-        ensure!(!self.share_on_start || tailnet, "tailnet_not_permitted");
+    fn save(&self, account: &Account) -> Result<()> {
         ensure!(
             self.colors.len() <= 256
                 && self
@@ -214,7 +224,7 @@ impl Agent {
             let prefs: Preferences = serde_json::from_slice(bytes)?;
             session.recheck().await?;
             self.browser.check(&session)?;
-            prefs.save(&self.account, self.tailnet_permitted()?)?;
+            prefs.save(&self.account)?;
             return Ok(json!(prefs));
         }
         let (id, action) = workspace(path)?;

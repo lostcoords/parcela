@@ -26,7 +26,26 @@ const REQUEST: &str = "/_parcela/request";
 const ENTER: &str = "/_parcela/enter";
 const REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
 const VISITOR_TTL: Duration = Duration::from_secs(3600);
+/// Browsers keep a cookie for at most 400 days.
+const REMEMBERED: Duration = Duration::from_secs(365 * 24 * 3600);
 const MAX_VISITORS: usize = 128;
+
+/// An approved browser. The edge keeps the digest, never the credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub peer: String,
+    pub token: [u8; 32],
+}
+
+/// What outlives one publication of an app: the owner's own devices, and the
+/// browsers the owner approved until they revoke them.
+pub trait Guests: Send + Sync {
+    /// The owner paired this device with their dashboard.
+    fn own(&self, peer: &str) -> bool;
+    fn known(&self) -> Result<Vec<Known>>;
+    fn remember(&self, browser: &Known) -> Result<()>;
+    fn forget(&self, browser: &Known) -> Result<()>;
+}
 
 /// The owner API exposes no cookie, cookie digest, path or request headers.
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +61,9 @@ pub enum VisitorState {
 pub struct Visitor {
     pub id: Uuid,
     pub peer: String,
+    /// A device paired with the owner's dashboard. It needs no approval.
+    #[serde(default)]
+    pub own: bool,
     pub code: Option<String>,
     pub state: VisitorState,
     pub request_expires_in: Option<u64>,
@@ -54,6 +76,8 @@ enum Phase {
     Requested(String),
     Approved(String),
     Active(Grant),
+    /// The owner's device, admitted while it stays paired.
+    Own(Grant),
 }
 
 struct Browser {
@@ -65,6 +89,7 @@ struct Browser {
 
 pub(super) struct Visitors {
     end: Option<Deadline>,
+    guests: Option<Arc<dyn Guests>>,
     browsers: BTreeMap<Uuid, Browser>,
     attempts: Vec<(String, Deadline)>,
 }
@@ -97,15 +122,37 @@ impl Lease {
             duration.as_secs() > 0 && duration <= Duration::from_secs(12 * 3600),
             "invalid share duration"
         );
-        self.pairing_with_deadline(Some(Deadline::after(duration)?))
+        self.pairing_with_deadline(Some(Deadline::after(duration)?), None)
     }
 
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-    pub(crate) fn pair_until_stopped(self) -> Result<Pairing> {
-        self.pairing_with_deadline(None)
+    pub(crate) fn pair_until_stopped(self, guests: Arc<dyn Guests>) -> Result<Pairing> {
+        let known = guests.known()?;
+        let pairing = self.pairing_with_deadline(None, Some(guests))?;
+        let grants = pairing.lease.live_grants()?.clone();
+        let mut visitors = pairing.visitors.lock().expect("visitors");
+        for browser in known.into_iter().take(MAX_VISITORS / 2) {
+            let expires = Deadline::after(REMEMBERED)?;
+            let grant = grants.issue_digest(&browser.peer, browser.token, expires)?;
+            visitors.browsers.insert(
+                Uuid::new_v4(),
+                Browser {
+                    proof: browser.token,
+                    peer: browser.peer,
+                    expires,
+                    phase: Phase::Active(grant),
+                },
+            );
+        }
+        drop(visitors);
+        Ok(pairing)
     }
 
-    fn pairing_with_deadline(self, end: Option<Deadline>) -> Result<Pairing> {
+    fn pairing_with_deadline(
+        self,
+        end: Option<Deadline>,
+        guests: Option<Arc<dyn Guests>>,
+    ) -> Result<Pairing> {
         let grants = self.live_grants()?;
         ensure!(
             grants.entries.lock().expect("grant table").is_empty(),
@@ -113,6 +160,7 @@ impl Lease {
         );
         let visitors = Arc::new(Mutex::new(Visitors {
             end,
+            guests,
             browsers: BTreeMap::new(),
             attempts: Vec::new(),
         }));
@@ -145,17 +193,21 @@ impl Pairing {
                     Phase::Offered => return None,
                     Phase::Requested(code) => (VisitorState::Requested, Some(code.clone()), None),
                     Phase::Approved(code) => (VisitorState::Approved, Some(code.clone()), None),
-                    Phase::Active(grant) => (VisitorState::Active, None, grant.last_app_response()),
+                    Phase::Active(grant) | Phase::Own(grant) => {
+                        (VisitorState::Active, None, grant.last_app_response())
+                    }
                 };
                 Some(Visitor {
                     id,
                     peer: browser.peer.clone(),
+                    own: matches!(browser.phase, Phase::Own(_)),
                     state,
                     code,
                     last_app_response,
                     request_expires_in: (state != VisitorState::Active)
                         .then(|| visitors.cap(browser.expires).remaining().as_secs()),
-                    access_expires_in: if state == VisitorState::Active {
+                    access_expires_in: if state == VisitorState::Active && visitors.guests.is_none()
+                    {
                         Some(browser.expires.remaining().as_secs())
                     } else {
                         visitors.end.map(|end| end.remaining().as_secs())
@@ -180,11 +232,20 @@ impl Pairing {
     /// Remove the request under the lock. For an active grant, close
     /// admission and wait for the streams without holding that lock.
     pub async fn revoke(&self, id: Uuid) -> Result<()> {
-        let browser = self
-            .current()?
-            .browsers
-            .remove(&id)
-            .context("unknown visitor")?;
+        let browser = {
+            let mut visitors = self.current()?;
+            let browser = visitors.browsers.get(&id).context("unknown visitor")?;
+            ensure!(!matches!(browser.phase, Phase::Own(_)), "own device");
+            // Forget first, so a failure can't leave a browser that returns
+            // at the next start after its owner saw it revoked.
+            if let (Some(guests), Phase::Active(_)) = (&visitors.guests, &browser.phase) {
+                guests.forget(&Known {
+                    peer: browser.peer.clone(),
+                    token: browser.proof,
+                })?;
+            }
+            visitors.browsers.remove(&id).expect("known visitor")
+        };
         if let Phase::Active(grant) = browser.phase {
             grant.revoke().await?;
         }
@@ -224,9 +285,54 @@ impl Visitors {
 
     fn refresh(&mut self) -> Result<()> {
         ensure!(self.end.is_none_or(Deadline::live), "share expired");
-        self.browsers.retain(|_, b| b.expires.live());
+        let guests = &self.guests;
+        self.browsers.retain(|_, b| {
+            b.expires.live()
+                && (!matches!(b.phase, Phase::Own(_))
+                    || guests.as_ref().is_some_and(|g| g.own(&b.peer)))
+        });
         self.attempts.retain(|(_, expiry)| expiry.live());
         Ok(())
+    }
+
+    /// Any browser on the owner's own device. The cookie still keeps other
+    /// sites from using its access.
+    fn welcome(
+        &mut self,
+        grants: &Grants,
+        req: &Request<Payload>,
+        peer: &str,
+        origin: &str,
+    ) -> Result<Reply> {
+        let own = |b: &Browser| b.peer == peer && matches!(b.phase, Phase::Own(_));
+        if self.browsers.values().filter(|b| own(b)).count() >= 8 {
+            // Cleared cookies leave unused grants behind. Keep the newest.
+            let oldest = self
+                .browsers
+                .iter()
+                .filter(|(_, b)| own(b))
+                .min_by_key(|(_, b)| b.expires.remaining())
+                .map(|(&id, _)| id);
+            self.browsers.remove(&oldest.expect("counted"));
+        }
+        let access = token();
+        let expires = Deadline::after(REMEMBERED)?;
+        let grant = grants.issue(peer, &access, expires)?;
+        self.browsers.insert(
+            Uuid::new_v4(),
+            Browser {
+                proof: Sha256::digest(access.as_bytes()).into(),
+                peer: peer.into(),
+                expires,
+                phase: Phase::Own(grant),
+            },
+        );
+        let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
+        Ok(pages::enter(
+            &access,
+            expires.remaining(),
+            &format!("{origin}{path}"),
+        ))
     }
 
     fn offer(&mut self, peer: &str, lan: bool) -> Result<Reply> {
@@ -267,16 +373,21 @@ impl Visitors {
         );
         let digest = proof.map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
         let found = self.browsers.iter().find_map(|(&id, b)| {
-            (b.peer == peer && Some(b.proof) == digest && !matches!(b.phase, Phase::Active(_)))
-                .then_some(id)
+            (b.peer == peer
+                && Some(b.proof) == digest
+                && !matches!(b.phase, Phase::Active(_) | Phase::Own(_)))
+            .then_some(id)
         });
+        if req.method() == Method::GET && self.guests.as_ref().is_some_and(|g| g.own(peer)) {
+            return self.welcome(grants, req, peer, origin);
+        }
         let lan = grants.lan.get().is_some();
         if req.method() == Method::GET && (lan || !req.uri().path().starts_with("/_parcela/")) {
             if let Some(id) = found {
                 return Ok(match &self.browsers[&id].phase {
                     Phase::Requested(code) | Phase::Approved(code) => pages::waiting(code),
                     Phase::Offered => pages::offer(None, lan),
-                    Phase::Active(_) => unreachable!(),
+                    Phase::Active(_) | Phase::Own(_) => unreachable!(),
                 });
             }
             return self.offer(peer, lan);
@@ -306,13 +417,22 @@ impl Visitors {
                 let access = token();
                 let expires = match self.end {
                     Some(end) => end,
+                    None if self.guests.is_some() => Deadline::after(REMEMBERED)?,
                     None => Deadline::after(VISITOR_TTL)?,
                 };
                 let grant = grants.issue(peer, &access, expires)?;
+                let proof = Sha256::digest(access.as_bytes()).into();
+                if let Some(guests) = &self.guests {
+                    guests.remember(&Known {
+                        peer: peer.into(),
+                        token: proof,
+                    })?;
+                }
                 let browser = self.browsers.get_mut(&id).expect("known visitor");
                 browser.phase = Phase::Active(grant);
+                browser.proof = proof;
                 browser.expires = expires;
-                Ok(pages::enter(&access, expires.remaining()))
+                Ok(pages::enter(&access, expires.remaining(), "/"))
             }
             _ => anyhow::bail!("invalid visitor transition"),
         }

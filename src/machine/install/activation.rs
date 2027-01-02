@@ -22,8 +22,8 @@ pub(super) fn reserved(jobs: &Jobs, local: Local, owned: &[Local]) -> Result<boo
     let mut ready = true;
     for port in local.ports() {
         let claim = jobs.check_port(port, owned);
-        ready &= if port == 443 && local.extra_dashboard() {
-            claim.context("dashboard TCP 443 unavailable, keep the current listener and use --dashboard-443 false")?
+        ready &= if port == 443 && local.extra() {
+            claim.with_context(|| format!("another program uses TCP 443 on this computer. Keep it and use --https-443 false. Port {port} works without it", port = local.port))?
         } else {
             claim?
         };

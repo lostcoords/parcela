@@ -16,7 +16,7 @@ A `.localhost` link only works on the server. To manage a project from a differe
 
 ## Reopen the local dashboard
 
-Bookmark `https://parcela.localhost` if the [portless shortcut](/docs/installation#dashboard-shortcut) is enabled. With the default installation use `https://parcela.localhost:1443`. If your administrator chose another HTTPS port, use that port.
+Bookmark `https://parcela.localhost` if [port 443](/docs/installation#addresses-without-a-port) is enabled. With the default installation use `https://parcela.localhost:1443`. If your administrator chose another HTTPS port, use that port.
 
 On a single-account installation, the shortcut takes you to your dashboard. With several accounts, enter the alias shown by `parcela doctor`. This browser remembers your choice. Append `/choose` to the shortcut to switch accounts.
 
@@ -66,7 +66,9 @@ New checkouts stay stopped. Open **Start** to review the first run. If you use t
 
 Choose **Start** and check each command, its working directory and the hooks. You can read the same plan at any time under **Commands & data**. The commands run with your permissions and may change files or reach an external database.
 
-The confirmation lists variable names. Only the owner supplies [private values](/docs/configuration#private-inputs). If you change the file while the confirmation is open, review the new plan before starting.
+The review appears the first time and whenever the commands change. After that, **Start** runs the same commands right away.
+
+The review lists variable names. Only the owner supplies [private values](/docs/configuration#private-inputs). If you change the file while the review is open, review the new plan before starting.
 
 ## Read service logs
 
@@ -80,15 +82,13 @@ Starting a new run clears the previous logs. Save any output you need before sta
 
 ## Restart one service
 
-After fixing a problem, choose the circular arrows beside the service or **Restart** in **Logs** if the service supports it. Check the service and checkout before choosing **Restart service**. The run supervisor checks its dependencies again. Other services can continue running.
-
-If you opened the review from **Logs**, choose **Back** or press `Esc` to return without restarting. Your filter and scroll position stay in place. **Follow** stays paused.
+After fixing a problem, choose the circular arrows beside the service or **Restart** in **Logs** if the service supports it. The run supervisor checks its dependencies again. Other services can continue running.
 
 To apply edits to the manifest or private inputs, stop the run and review a new start. Repeating `parcela up` on a running checkout can return the saved plan.
 
 ## Share a service
 
-A new app opens only on the host. To use it on your phone or show it to someone, open the running checkout and choose **Share on Tailscale** or **Share on LAN** beside the service. You'll see the networks your administrator enabled. Review the address, audience and duration. The link then appears in the same row. **Sharing** in the menu maps what each network can open. There you can also share every app when it starts. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
+If your administrator enabled Tailscale for your account, each app gets a private link when it starts. Your paired devices open it right away. You can also choose **Share on Tailscale** or **Share on LAN** beside a service. **Sharing** in the menu maps what each network can open, and lets you turn off sharing on start. To let someone else in, give them the address privately. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
 
 ## Stop or retire
 

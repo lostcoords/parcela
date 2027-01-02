@@ -75,7 +75,7 @@ pub struct Install {
     /// key from protected root stdin once. Use --policy separately for access.
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
     #[arg(long, conflicts_with_all = [
-        "policy", "account", "disable", "reenroll", "port", "dashboard_443", "backend_first",
+        "policy", "account", "disable", "reenroll", "port", "https_443", "backend_first",
         "backend_last", "streams", "max_runs", "max_names", "rotate_intermediate"
     ])]
     enroll_tailnet: bool,
@@ -91,10 +91,10 @@ pub struct Install {
     /// Exact loopback HTTPS on both address families (443 or >=1024).
     #[arg(long)]
     port: Option<u16>,
-    /// Also reserve loopback TCP 443 for https://parcela.localhost.
-    /// Set false to release the extra sockets. The main HTTPS port stays unchanged.
-    #[arg(long = "dashboard-443", action = clap::ArgAction::Set)]
-    dashboard_443: Option<bool>,
+    /// Also answer on loopback TCP 443, so local addresses need no port.
+    /// The main port keeps working. Set false to leave 443 to another program.
+    #[arg(long = "https-443", alias = "dashboard-443", action = clap::ArgAction::Set)]
+    https_443: Option<bool>,
     /// First port available for supervised backends, inclusive.
     #[arg(long)]
     backend_first: Option<u16>,

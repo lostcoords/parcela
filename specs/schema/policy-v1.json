@@ -257,8 +257,8 @@
     "Local": {
       "additionalProperties": false,
       "properties": {
-        "dashboard_443": {
-          "description": "Also reserve loopback TCP 443 for the dashboard only. Omit to keep the existing choice.",
+        "https_443": {
+          "description": "Also answer on loopback TCP 443, so local addresses need no port. Omit to keep the existing choice.",
           "type": [
             "boolean",
             "null"

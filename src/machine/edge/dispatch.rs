@@ -216,6 +216,14 @@ impl Registry {
         self.0.lock().map_or(Monitoring::Stopped, |s| s.monitoring)
     }
 
+    /// Every device an owner paired with their dashboard, and that owner.
+    pub fn paired(&self) -> Result<Vec<(Uuid, Monitor)>> {
+        State::run(&self.0, |s| {
+            s.ready()?;
+            s.database.paired(&s.policy)
+        })
+    }
+
     /// Include every active peer, even when its agent is offline.
     pub fn monitors(&self) -> Result<Vec<Monitor>> {
         State::run(&self.0, |s| s.database.monitors(&s.policy))

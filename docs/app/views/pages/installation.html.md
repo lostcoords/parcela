@@ -40,18 +40,20 @@ The plan lists both exact loopback sockets, the accounts and the service files. 
 
 The installer places the executable in `/opt/parcela/bin` and links it from `/usr/local/bin`. It starts the HTTPS socket and two services under separate identities. The issuer signs local certificates. The edge accepts browser requests.
 
-## Dashboard shortcut
+## Addresses without a port
 
-The shortcut uses the same HTTPS port as your projects. To add `https://parcela.localhost` while keeping apps and account dashboards on 1443, review the plan and then apply it as administrator.
+Parcela uses port 1443 so that it never competes with another web server. If nothing else on this computer needs loopback port 443, Parcela can answer there as well. Local addresses then need no port. Review the plan and apply it as administrator.
 
 ```sh
-/opt/parcela/staging/parcela install --dashboard-443 true --plan
-/opt/parcela/staging/parcela install --dashboard-443 true
+/opt/parcela/staging/parcela install --https-443 true --plan
+/opt/parcela/staging/parcela install --https-443 true
 ```
 
-Both loopback addresses must be available on TCP 443. Leave an existing listener in place if the plan reports a conflict. The extra sockets serve only the shortcut. If your main port is already 443 you need no extra sockets.
+Port 1443 keeps working, so old links still open. Running apps use the new address at their next start. A sign-in from one port doesn't carry over to the other.
 
-Omitting the option keeps the current setting. Use `--dashboard-443 false` to release just the extra pair. A policy file can set `local.dashboard_443` to `true` or `false`. Read [how the shortcut selects your account](/docs/dashboard#reopen-the-local-dashboard).
+If Caddy, nginx or another program already uses 443, leave this off. The installer refuses the change and leaves that program alone. A server that listens on every address can also conflict if you install it later.
+
+Omitting the option keeps the current setting. Use `--https-443 false` to give the port back. A policy file can set `local.https_443` to `true` or `false`. Read [how the shortcut selects your account](/docs/dashboard#reopen-the-local-dashboard).
 
 ## Check both logins
 

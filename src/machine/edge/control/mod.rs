@@ -249,6 +249,19 @@ impl Broker {
         }))
     }
 
+    pub fn devices(&self) -> Result<std::collections::HashSet<(Uuid, String)>> {
+        Ok(self
+            .registry
+            .paired()?
+            .into_iter()
+            .map(|(owner, peer)| {
+                let name =
+                    crate::ingress::tailnet::device(&self.tailnet, &peer.node, peer.user.get());
+                (owner, name)
+            })
+            .collect())
+    }
+
     fn live(&self) -> Result<std::sync::MutexGuard<'_, Live>> {
         self.live.lock().map_err(|_| anyhow::anyhow!(UNAVAILABLE))
     }

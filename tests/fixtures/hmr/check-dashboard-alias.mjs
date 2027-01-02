@@ -54,10 +54,10 @@ async function visit(home, fixture, extra, multiple) {
   const aliasPin = await verify(alias, port, ca);
   assert.equal(await verify(alias, extra, ca), aliasPin);
   assert.notEqual(canonicalPin, aliasPin);
-  await verify(application, port, ca);
-  for (const name of [host, application]) {
-    await assert.rejects(verify(name, extra, ca), { code: 'ECONNRESET' });
-  }
+  // Both ports serve every name with the same certificate.
+  const applicationPin = await verify(application, port, ca);
+  assert.equal(await verify(application, extra, ca), applicationPin);
+  assert.equal(await verify(host, extra, ca), canonicalPin);
   const browser = await chromium.launchPersistentContext(join(home, 'profile'), {
     headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined,
     env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, PARCELA_NO_TRUST: '1' },

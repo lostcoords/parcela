@@ -52,6 +52,7 @@ async fn samples() -> Result<Value> {
             ports: BTreeMap::new(),
         },
         local_port: 32443,
+        lan_port: None,
         default_service: None,
         lan_candidate: false,
         tailnet_candidates: BTreeMap::new(),

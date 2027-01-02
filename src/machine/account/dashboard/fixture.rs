@@ -143,10 +143,13 @@ async fn local_dashboard() -> Result<()> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let (resolver, ca, cert) = certificates(&name.hostname, shortcut_port.is_some(), &provider)?;
     let resolver = Arc::new(resolver);
-    let (listener, registry) = Listener::local(primary, resolver.clone(), provider.clone())?;
-    let (policy, current) = tokio::sync::watch::channel(Arc::new(machine.clone()));
-    let extra = if let Some(second) = shortcut_port {
-        // Use one resolver on both sockets so an incorrect SNI admission would succeed.
+    let mut listening = primary;
+    if let Some(second) = shortcut_port {
+        listening.extend(sockets(second).await?);
+    }
+    let (listener, registry) = Listener::local(listening, resolver, provider)?;
+    let (_policy, current) = tokio::sync::watch::channel(Arc::new(machine.clone()));
+    if shortcut_port.is_some() {
         registry.reserve_for(
             APP,
             account.id,
@@ -154,13 +157,8 @@ async fn local_dashboard() -> Result<()> {
             account.streams,
             Some(Access::Local),
         )?;
-        shortcut::attach(&registry, &registry, current, || true)?;
-        let (only, isolated) = Listener::local(sockets(second).await?, resolver, provider)?;
-        shortcut::attach(&isolated, &registry, policy.subscribe(), || true)?;
-        Some(only)
-    } else {
-        None
-    };
+        shortcut::attach(&registry, current, || true)?;
+    }
     let claim = registry.reserve_for(
         &name.hostname,
         account.id,
@@ -202,14 +200,7 @@ async fn local_dashboard() -> Result<()> {
     // The driver unlinks the private handoff to stop the listener. Bound
     // the lifetime even if the driver disappears before it can clean up.
     let mut heartbeat = interval(Duration::from_millis(200));
-    let extra = async {
-        match extra {
-            Some(only) => only.run().await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
-        result = extra => { result?; bail!("shortcut listener stopped") }
         result = listener.run() => { result?; bail!("loopback listener stopped") }
         _ = sleep(Duration::from_secs(600)) => {
             fs::remove_file(&ready)?;

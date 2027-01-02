@@ -183,6 +183,21 @@ async fn serve(agent: Arc<Agent>, request: Request<Incoming>) -> Reply {
     };
     let path = parts.uri.path();
     let headers = &parts.headers;
+    // A bookmark with the main port still opens the dashboard after 443 is
+    // turned on. There is one origin, so one session.
+    if parts.method == Method::GET
+        && path == "/"
+        && agent
+            .main_port_origin()
+            .is_some_and(|main| unique(headers, "host") == main.strip_prefix("https://"))
+    {
+        let mut moved = reply(StatusCode::SEE_OTHER, "text/plain", "");
+        moved.headers_mut().insert(
+            header::LOCATION,
+            format!("{origin}/").parse().expect("dashboard origin"),
+        );
+        return moved;
+    }
     if unique(headers, "host") != origin.strip_prefix("https://")
         || parts.uri.authority().is_some()
         || parts.uri.query().is_some()

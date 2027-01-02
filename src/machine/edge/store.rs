@@ -2,6 +2,8 @@
 //! off the HTTP path. No project path, command, session key or secret belongs
 //! in this database. Losing an agent does not release any of its reservations.
 use super::super::policy::{Account, Backend, EDGE_STATE, MAINTENANCE, Machine, STATE};
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+use crate::ingress::grant::Known;
 use crate::project::config::{dns_label, sanitize_label};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{
@@ -117,6 +119,21 @@ pub struct Allocation {
 pub struct Store {
     path: PathBuf,
     installation: Uuid,
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+fn hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+fn digest_bytes(text: &str) -> Result<[u8; 32]> {
+    ensure!(text.len() == 64 && text.is_ascii(), "invalid_guest");
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)?;
+    }
+    Ok(bytes)
 }
 
 fn database() -> PathBuf {
@@ -252,6 +269,10 @@ impl Store {
             ON names(substr(hostname,-20,10)) WHERE service!='';
             CREATE TABLE IF NOT EXISTS service_assignments(
                 binding TEXT PRIMARY KEY REFERENCES names(binding)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS guests(
+                token TEXT PRIMARY KEY, peer TEXT NOT NULL,
+                binding TEXT NOT NULL REFERENCES names(binding)
             ) STRICT;",
         )?;
         let boot: String = tx.query_row("SELECT boot FROM machine", [], |r| r.get(0))?;
@@ -310,6 +331,55 @@ impl Store {
 
     pub fn sync_policy(&self, policy: &Machine) -> Result<()> {
         self.change(|tx| apply_policy(tx, policy))
+    }
+
+    /// Browsers the owner approved for one app, newest first.
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(super) fn guests(&self, binding: Uuid) -> Result<Vec<Known>> {
+        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_installation(&conn, self.installation)?;
+        let mut query =
+            conn.prepare("SELECT peer, token FROM guests WHERE binding=?1 ORDER BY rowid DESC")?;
+        let rows = query.query_map([binding.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (peer, token) = row?;
+            Ok(Known {
+                peer,
+                token: digest_bytes(&token)?,
+            })
+        })
+        .collect()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(super) fn remember(&self, binding: Uuid, guest: &Known) -> Result<()> {
+        let id = binding.to_string();
+        self.change(|tx| {
+            tx.execute(
+                "INSERT INTO guests(token,peer,binding) VALUES (?1,?2,?3)",
+                params![hex(&guest.token), guest.peer, id],
+            )?;
+            // A browser that lost its cookie asks again and leaves a row.
+            tx.execute(
+                "DELETE FROM guests WHERE binding=?1 AND rowid NOT IN
+                 (SELECT rowid FROM guests WHERE binding=?1 ORDER BY rowid DESC LIMIT 64)",
+                [&id],
+            )?;
+            Ok(())
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(super) fn forget(&self, binding: Uuid, guest: &Known) -> Result<()> {
+        self.change(|tx| {
+            tx.execute(
+                "DELETE FROM guests WHERE token=?1 AND binding=?2",
+                params![hex(&guest.token), binding.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn names(&self) -> Result<Vec<(Uuid, Name)>> {

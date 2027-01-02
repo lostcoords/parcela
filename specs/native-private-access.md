@@ -101,17 +101,21 @@ For one approved endpoint, use **Share on Tailscale** in the dashboard or
 separately. A single endpoint can have one external audience. End the old
 grant before changing audiences. A tailnet share stays available until the
 run stops, the owner ends sharing or the edge loses the required evidence.
-An owner can turn on **Share apps on Tailscale when they start** under
-**Sharing**. The user service then shares each healthy HTTP service once
-per run, through the same checks. It saves that decision before asking the
-edge, so an ended or uncertain share never returns until the next run.
-Each browser still needs approval.
-Repeating a share keeps its original grant. Visitor approvals remain
-time-limited. LAN sharing keeps its existing one-hour limit.
+For an account with private access, the user service shares each healthy
+HTTP service once per run, through the same checks. It saves that decision
+before asking the edge, so an ended or uncertain share never returns until
+the next run. The owner can turn this off under **Sharing**.
+Repeating a share keeps its original grant. A tailnet approval lasts until
+the owner revokes it. The edge stores a digest of the browser credential
+with the verified device and user, for that app's permanent name. Ending a
+share or restarting the app keeps it. Retiring the checkout deletes it.
+LAN sharing keeps its existing one-hour limit and remembers nobody.
 
 Wait for `shares[].state` to reach `published`. Send the exact URL
 privately. In **Sharing**, compare the visitor code and identity
-before approving access. A paired control device still needs app approval.
+before approving access. A device paired with the owner's dashboard opens
+that owner's apps without a request. Revoking the device ends this within
+two seconds. Another owner's app still treats it as a visitor.
 Paired dashboards let you copy a local URL but never link it, because it
 would address the browser's own computer. Choose **Share to open here**,
 then **Open shared app** once the tailnet grant is published. An operator-assigned

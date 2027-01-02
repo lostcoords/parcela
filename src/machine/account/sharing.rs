@@ -163,7 +163,7 @@ impl Agent {
                     launch.lan_candidate,
                     "restart_required: review the new LAN origin and restart locally before sharing"
                 );
-                name.lan()?.url(self.port)
+                name.lan()?.url(self.lan_port)
             }
             #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
             Audience::Tailnet => anyhow::bail!("tailnet_unavailable"),

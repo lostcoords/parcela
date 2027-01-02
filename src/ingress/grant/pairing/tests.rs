@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+mod guests;
 mod responses;
 
 use super::*;
@@ -94,7 +96,7 @@ async fn run_bound_share_survives_visitor_expiry_and_ends_on_withdrawal() -> Res
     let f = Fixture {
         _listener: tx,
         grants,
-        share: lease.pairing_with_deadline(None)?,
+        share: lease.pairing_with_deadline(None, None)?,
     };
     let (visitor, proof) = f.request();
     assert_eq!(f.share.visitors()?[0].access_expires_in, None);

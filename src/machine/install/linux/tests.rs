@@ -1,6 +1,10 @@
 #[cfg(feature = "native-headless")]
 use super::super::journal::Deployment;
-use super::super::{Install, journal::Journal, plan::Request};
+use super::super::{
+    Install,
+    journal::{Journal, Stage},
+    plan::Request,
+};
 use super::*;
 use crate::machine::policy::*;
 use identities::{Identities, Roles};
@@ -34,11 +38,11 @@ fn plan(
 }
 
 #[test]
-fn dashboard_port_is_preserved_across_unrelated_operator_changes() -> Result<()> {
+fn extra_port_is_preserved_across_unrelated_operator_changes() -> Result<()> {
     let (mut ids, roles) = fixture();
     let (mut current, _) = plan(enroll(&["alice"]), roles, &mut ids, None)?;
     let accounts = current.accounts.clone();
-    for (port, dashboard_443, expected) in [
+    for (port, https_443, expected) in [
         (None, Some(true), vec![1443, 443]),
         (Some(443), None, vec![443]),
         (Some(32443), None, vec![32443, 443]),
@@ -46,7 +50,7 @@ fn dashboard_port_is_preserved_across_unrelated_operator_changes() -> Result<()>
     ] {
         let request = Install {
             port,
-            dashboard_443,
+            https_443,
             ..Default::default()
         };
         let (next, proofs) = plan(request, roles, &mut ids, Some(&current))?;
@@ -190,6 +194,31 @@ fn interrupted_journal_resumes_only_the_original_request_and_artifact() {
     let proof = pending.proofs.values().next().unwrap();
     retry.installed = pending.next;
     assert!(!serde_json::to_string(&retry).unwrap().contains(proof));
+}
+
+#[test]
+fn a_corrected_build_finishes_an_install_that_could_not_start() -> Result<()> {
+    let (mut ids, roles) = fixture();
+    let mut journal = Journal::fresh(roles);
+    journal.begin(Some(&enroll(&["alice"])), &mut ids, SHA256)?;
+    journal.installed = journal.pending.take().unwrap().next;
+    journal.begin(Some(&enroll(&["bob"])), &mut ids, &"b".repeat(64))?;
+    // Nothing was written before the handover. It rolls back instead.
+    assert!(
+        journal
+            .begin(Some(&enroll(&["bob"])), &mut ids, &"c".repeat(64))
+            .is_err()
+    );
+    journal.pending.as_mut().unwrap().stage = Stage::Ready;
+    let fence = journal.fence()?;
+    let machine = journal.owned().last().unwrap().machine.clone();
+    journal.begin(Some(&enroll(&["bob"])), &mut ids, &"c".repeat(64))?;
+    // The same change continues. Files from the broken build stay known.
+    assert_eq!(journal.fence()?, fence);
+    assert!(journal.owned().last().unwrap().machine == machine);
+    let known: Vec<_> = journal.owned().map(|d| &d.sha256[..1]).collect();
+    assert_eq!(known, [&SHA256[..1], "b", "c"]);
+    Ok(())
 }
 
 #[test]

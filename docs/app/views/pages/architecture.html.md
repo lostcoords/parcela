@@ -47,7 +47,7 @@ A workspace can report `application_ready: true` while its route is still pendin
 
 ![The edge checks the HTTPS name and live route. The user service checks the listening process before it connects to the application.](../diagrams/request.mmd)
 
-The installation listens on `127.0.0.1` and `::1`, normally on TCP port 1443. Both sockets belong to the installation. An administrator can select port 443 for the whole installation or reserve it for the [dashboard shortcut](/docs/installation#dashboard-shortcut) alone. Both loopback addresses must be available. The shortcut sends browsers to a live account dashboard. Only the account dashboard can sign in a browser or run a command.
+The installation listens on `127.0.0.1` and `::1`, normally on TCP port 1443. Both sockets belong to the installation. An administrator can also turn on [port 443](/docs/installation#addresses-without-a-port) if no other program uses it. The address `parcela.localhost` sends browsers to a live account dashboard. Only the account dashboard can sign in a browser or run a command.
 
 A **reservation** keeps a hostname for a workspace. A **lease** is time-limited permission to serve a particular run at that address. The user service renews it while the process and route still match. A stale run can't renew a replacement's lease.
 
@@ -69,9 +69,9 @@ Deleting a linked folder takes another review. The user service checks the entir
 
 The dashboard and apps use different origins. A one-use local link opens a dashboard session. Application pages receive no dashboard credentials. The optional [private dashboard](/docs/shared-machines#pair-a-browser-over-ssh) checks the approved browser profile, network device and account before opening a session.
 
-![The terminal approves a browser once. Dashboard sign-in and permission to open an app remain separate.](../diagrams/native-private.mmd)
+![The terminal approves a browser once. The same device can then open your shared apps.](../diagrams/native-private.mmd)
 
-A [shared app](/docs/sharing) has its own grant and visitor decisions. Removing one visitor closes that browser's streams. When you end a share, Parcela blocks new requests immediately. It keeps the name reserved until it confirms the network has stopped advertising it.
+A [shared app](/docs/sharing) has its own grant and visitor decisions. Your paired devices open it without asking. Everyone else needs your approval. Removing one visitor closes that browser's streams. When you end a share, Parcela blocks new requests immediately. It keeps the name reserved until it confirms the network has stopped advertising it.
 
 ## Pull request isolation
 

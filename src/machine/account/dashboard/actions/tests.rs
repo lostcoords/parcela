@@ -216,7 +216,7 @@ fn log_history_preserves_utf8_and_rejects_replaced_or_truncated_pages() -> Resul
 }
 
 #[test]
-fn preferences_reject_unknown_colors_and_sharing_without_permission() -> Result<()> {
+fn preferences_share_by_default_and_reject_unknown_colors() -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path().canonicalize()?.join("state");
     private::directory(&state)?;
@@ -226,11 +226,10 @@ fn preferences_reject_unknown_colors_and_sharing_without_permission() -> Result<
         share_on_start,
         colors: [("shop".into(), tone)].into(),
     };
-    assert!(!Preferences::load(&account)?.share_on_start);
-    assert!(prefs(true, 0).save(&account, false).is_err());
-    assert!(prefs(false, TONES).save(&account, true).is_err());
-    assert!(!Preferences::load(&account)?.share_on_start);
-    prefs(true, TONES - 1).save(&account, true)?;
     assert!(Preferences::load(&account)?.share_on_start);
+    assert!(prefs(false, TONES).save(&account).is_err());
+    assert!(Preferences::load(&account)?.share_on_start);
+    prefs(false, TONES - 1).save(&account)?;
+    assert!(!Preferences::load(&account)?.share_on_start);
     Ok(())
 }

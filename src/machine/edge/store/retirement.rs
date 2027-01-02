@@ -78,6 +78,9 @@ impl Store {
                 ensure!(!active, "workspace_busy");
                 tx.execute("INSERT INTO removed VALUES (?1,?2)", scope)?;
                 tx.execute("UPDATE names SET retired=1 WHERE account=?1 AND workspace=?2", scope)?;
+                tx.execute(
+                    "DELETE FROM guests WHERE binding IN
+                     (SELECT binding FROM names WHERE account=?1 AND workspace=?2)", scope)?;
                 review.retired = true;
             }
             Ok((review, bindings))
@@ -135,7 +138,7 @@ fn snapshot(
     while let Some(row) = rows.next()? {
         let name = reservation(row, account, bindings.len())?;
         ensure!(row.get::<_, bool>(2)? == retired, "invalid_reservations");
-        local_urls.push(name.url(policy.local.port));
+        local_urls.push(name.url(policy.local.public()));
         bindings.push(name.binding);
         if row.get::<_, bool>(3)? {
             service_definitions.push(format!("svc:app-{}", suffix(account, name.binding, 10)));
