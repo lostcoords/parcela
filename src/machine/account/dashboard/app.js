@@ -366,12 +366,33 @@
         div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
   }
 
+  // Motion only decorates a change that has already happened. Nothing waits
+  // for it, and it is off when the system asks for less.
+  const still = () => getComputedStyle(document.body).getPropertyValue('--motion') !== 'on';
+  const ease = 'cubic-bezier(.2, .8, .2, 1)';
+  function move(node, frames, options) {
+    return still() ? null : node.animate(frames, { duration: 240, easing: ease, ...options });
+  }
+
+  // Glide the marker of the current item from where the last one was.
+  function glide(item, from, pseudoElement) {
+    if (!item || !from?.width) return;
+    const to = item.getBoundingClientRect();
+    if (!to.width || (from.x === to.x && from.y === to.y)) return;
+    move(item, { transform: [`translate(${from.x - to.x}px, ${from.y - to.y}px) scaleX(${from.width / to.width})`, 'none'] },
+      { pseudoElement });
+  }
+
   function markCurrent() {
+    const before = $('aside [aria-current]');
+    const from = before?.getBoundingClientRect();
     for (const item of $('aside').querySelectorAll('nav button, #shortcuts button')) {
       const current = item.dataset.project ? project === item.dataset.project : !project && item.id === 'nav-' + view;
       if (current) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     }
+    const after = $('aside [aria-current]');
+    if (before !== after) glide(after, from, '::before');
   }
 
   // Only the width of the rail is remembered, in this browser.
@@ -436,7 +457,10 @@
     intro.hidden = !intro.textContent;
     breadcrumbs(ws);
     const actions = $('#actions');
-    actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, variant: 'ghost' }));
+    actions.replaceChildren(button('Refresh', event => {
+      move(event.currentTarget.querySelector('.icon'), { rotate: ['0deg', '360deg'] }, { duration: 600 });
+      refresh('manual');
+    }, { glyph: 'refresh', only: true, variant: 'ghost' }));
     if (view === 'projects' && !ws) {
       const add = button('Add checkout', () => addCheckout(), { glyph: 'plus', variant: 'primary', key: 'add-checkout' });
       add.setAttribute('aria-haspopup', 'dialog');
@@ -464,6 +488,8 @@
       toolbar.append(filters, summary, element('label', 'search', icon('search'), search, element('kbd', '', '/')));
     }
     renderContent();
+    move($('#content'), { opacity: [0, 1], translate: ['0 8px', '0 0'] });
+    move(heading, { opacity: [0, 1], translate: ['-6px 0', '0 0'] });
     if (!firstPage) focusItem(route.focus);
     window.scrollTo(0, route.scroll || 0);
   }
@@ -669,12 +695,29 @@
     return div('address', icon(glyph), div('reach-name', element('strong', '', title), main), div('actions', ...actions.filter(Boolean)));
   }
 
+  // A paired device gets a local address to copy, never a link. The link
+  // would open this device's own localhost.
+  function hostAddress(ep, url, label) {
+    const copy = copyButton('Copy URL', url, 'Copied. Open it on the computer that runs the app.', 'copy-' + ep.hostname, true);
+    const shown = code(label);
+    shown.id = 'local-' + ep.hostname;
+    copy.prepend(shown);
+    copy.classList.replace('icon-only', 'address-action');
+    copy.querySelector('.icon-hint').remove();
+    copy.setAttribute('aria-describedby', shown.id);
+    return copy;
+  }
+
   function localReach(ws, ep) {
     const href = address(ws, ep);
     const state = ep.route === 'published' ? null : text(label(ep.route), 'route-state');
+    const hostUrl = privateDevice && publishedOnHost(ep) && currentEndpointUrl(ws, ep);
+    if (hostUrl) {
+      return reach('monitor', 'On the host', div('reach-state', hostAddress(ep, hostUrl, hostUrl), text('Opens only on the computer that runs the app.', 'muted')));
+    }
     if (!href) {
       return reach('monitor', privateDevice ? 'On the host' : 'On this computer', div('reach-state',
-        text(privateDevice ? 'This address only opens on the computer that runs the app.'
+        text(privateDevice ? 'The address appears when the app is ready.'
           : ws.active ? 'The link appears when the app is ready.' : 'Start this checkout to open it.', 'muted'), state));
     }
     const url = code(href);
@@ -701,7 +744,17 @@
       const [glyph, title, hint] = networks[id];
       const offer = shareOffer(ws, ep, id);
       const button = offer?.matches('button');
-      return [reach(glyph, title, div('reach-state', text(hint, 'muted'),
+      // The address is fixed before sharing. Choosing it offers to share.
+      let link = null;
+      if (button && id === 'tailnet') {
+        link = control('row');
+        link.classList.add('address-action');
+        link.append(code(clean(ep.tailnet_candidate)));
+        link.setAttribute('aria-description', 'Not shared yet. Review sharing to turn on this address.');
+        link.dataset.key = 'address-' + ep.hostname;
+        link.addEventListener('click', () => offer.click());
+      }
+      return [reach(glyph, title, div('reach-state', link, text(link ? 'Not shared yet. ' + hint : hint, 'muted'),
         offer ? button ? null : offer : text('Start this checkout to share it.', 'muted')), button ? offer : null)];
     });
   }
@@ -737,8 +790,12 @@
   function shareHere(ws, ep) {
     if (grantsFor(ws, ep).length) return text('Sharing is not ready yet', 'muted');
     const offer = ['tailnet', 'lan'].map(id => state.capabilities[id] && shareOffer(ws, ep, id)).find(node => node && node.matches('button'));
-    if (!offer) return text('Opens on the host', 'muted');
-    offer.lastChild.textContent = 'Share to open here';
+    const url = publishedOnHost(ep) && currentEndpointUrl(ws, ep);
+    if (!offer) return url ? hostAddress(ep, url, url.replace('https://', '')) : text('No live URL', 'muted');
+    offer.replaceChildren(element('span', '', offer.firstChild, 'Share to open here'),
+      ep.tailnet_candidate ? code(clean(ep.tailnet_candidate.replace('https://', ''))) : '');
+    offer.setAttribute('aria-label', 'Share to open here');
+    offer.classList.add('share-here', 'address-action');
     offer.dataset.key = 'here-' + ep.hostname;
     return offer;
   }
@@ -964,8 +1021,11 @@
     tabs.setAttribute('aria-label', 'Checkout');
     for (const [id, name] of Object.entries(checkoutTabs)) {
       const item = button(name, () => {
+        const from = $('.tabs [aria-current]').getBoundingClientRect();
         tab = id;
         renderContent();
+        glide($('.tabs [aria-current]'), from, '::after');
+        move($('.tab-body'), { opacity: [0, 1], translate: ['0 6px', '0 0'] });
       }, { variant: 'row', key: 'tab-' + id, glyph: tabIcons[id] });
       if (id === tab) item.setAttribute('aria-current', 'true');
       tabs.append(item);
@@ -2980,8 +3040,16 @@
     else closeDialog();
   });
   $('#collapse').addEventListener('click', () => {
-    const collapsed = !document.body.classList.contains('rail');
+    const { body } = document;
+    const collapsed = !body.classList.contains('rail');
+    const main = $('#dashboard > main');
+    const from = main.getBoundingClientRect().x;
+    if (!still()) body.classList.add('sliding');
     collapseRail(collapsed);
+    // The page is laid out once, then slides over as one piece.
+    main.getAnimations().forEach(slide => slide.cancel());
+    const slide = move(main, { translate: [from - main.getBoundingClientRect().x + 'px 0', '0 0'] });
+    if (slide) slide.onfinish = () => body.classList.remove('sliding');
     try { localStorage.setItem('parcela:rail', collapsed ? '1' : '0'); } catch { /* Storage can be blocked. */ }
   });
   try { collapseRail(localStorage.getItem('parcela:rail') === '1'); } catch { collapseRail(false); }

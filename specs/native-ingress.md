@@ -258,8 +258,8 @@ Show the exact URL and publication state beside the service. Use
 **Connection details** for ownership, transport, authentication,
 readiness, expiry and the next action. Distinguish app readiness from
 host publication. On a paired browser say that a local
-URL opens on the host and offer a share. Never print a URL that cannot
-be opened from there.
+URL opens on the host, let the owner copy it and offer a share. Never
+link it.
 Link only to current, explicitly shared apps the browser can reach
 privately. Never infer second-device verification from publication.
 

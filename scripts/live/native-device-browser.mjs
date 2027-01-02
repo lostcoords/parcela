@@ -216,7 +216,7 @@ export function deviceBrowser(page, host, account) {
         const [workspace] = workspaces;
         assert.equal(workspace.active, !up);
         if (workspace.ready) {
-          await page.getByText(/^(Share to open here|Opens on the host)$/).first().waitFor();
+          await page.getByRole('button', { name: /^(Share to open here|Copy URL)$/ }).first().waitFor();
           assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
         }
         const button = name => page.getByRole('button', { name, exact: true });

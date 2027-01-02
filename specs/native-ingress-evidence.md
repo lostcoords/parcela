@@ -34,8 +34,9 @@ changes to another installation or a public release.
   Linux x86-64.
 - The templates and controls were rebuilt with the published Lostcoords UI
   0.33.0 package. `bun run check` passed. The fixture also covers the
-  collapsed rail, its keyboard labels, its saved width and that no icon
-  moves when it opens or closes. `scripts/live/native-device-browser.mjs`
+  collapsed rail, its keyboard labels, its saved width and, on
+  every frame of the slide, that no icon moves. The other checks run with
+  reduced motion. `scripts/live/native-device-browser.mjs`
   follows the new paired-device text but has not been run.
 - **Not run.** `scripts/check-native`, the VM checks and macOS were not
   exercised with this layout.

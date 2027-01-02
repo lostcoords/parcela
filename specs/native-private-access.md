@@ -107,7 +107,7 @@ time-limited. LAN sharing keeps its existing one-hour limit.
 Wait for `shares[].state` to reach `published`. Send the exact URL
 privately. In **Sharing**, compare the visitor code and identity
 before approving access. A paired control device still needs app approval.
-Paired dashboards never show a local URL, because a `.localhost` link
+Paired dashboards let you copy a local URL but never link it, because it
 would address the browser's own computer. Choose **Share to open here**,
 then **Open shared app** once the tailnet grant is published. An operator-assigned
 short address redirects to that exact app. The link opens a

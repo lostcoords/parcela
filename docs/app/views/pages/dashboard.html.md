@@ -101,7 +101,7 @@ Keep using your bookmark in the paired browser profile. If you lose it, run `ssh
 
 Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
 
-Local addresses open only on the server. On another computer, choose **Share to open here** on a checkout's card. Once the share is published, the card links to the app. Each app requires [separate access](/docs/sharing).
+Local addresses open only on the server, so you can copy them but not open them from here. On another computer, choose **Share to open here** on a checkout's card. Once the share is published, the card links to the app. Each app requires [separate access](/docs/sharing).
 
 **Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 

@@ -309,7 +309,9 @@ try {
     headless: true, executablePath: process.env.PARCELA_CHROMIUM_EXECUTABLE || undefined,
     env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, PARCELA_NO_TRUST: '1', LANG: 'en_US.UTF-8' },
     args: ['--no-proxy-server', '--disable-background-networking', '--disable-sync', '--host-resolver-rules=MAP * ~NOTFOUND'],
-    viewport: { width: 1366, height: 900 }, colorScheme: 'light', serviceWorkers: 'block'
+    viewport: { width: 1366, height: 900 }, colorScheme: 'light', serviceWorkers: 'block',
+    // Most checks compare positions. Motion has its own check below.
+    reducedMotion: 'reduce'
   });
   await context.route('**/*', route => respond(route).catch(error => {
     failures.push(error);
@@ -474,6 +476,32 @@ try {
   await by('Menu').click();
   await page.setViewportSize({ width: 1366, height: 900 });
   await by('Expand menu').click();
+  await page.waitForFunction(width => document.querySelector('aside').getBoundingClientRect().width === width, wideRail);
+  // With motion on, the rail slides while every icon keeps its place.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const name of ['Collapse menu', 'Expand menu']) {
+    const frames = await page.evaluate(async () => {
+      const seen = [];
+      const start = performance.now();
+      document.querySelector('#collapse').click();
+      while (performance.now() - start < 500) {
+        await new Promise(requestAnimationFrame);
+        seen.push({
+          width: document.querySelector('aside').getBoundingClientRect().width,
+          icons: JSON.stringify(Array.from(document.querySelectorAll('aside nav svg, #shortcuts svg, .edge svg, .avatar'),
+            node => node.getBoundingClientRect()).filter(box => box.width).map(box => [box.x, box.y])),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
+        });
+      }
+      return seen;
+    });
+    const widths = frames.map(frame => frame.width);
+    assert(widths.some(width => width > 70 && width < wideRail - 4), name + ' should slide');
+    assert.equal(new Set(frames.map(frame => frame.icons)).size, 1, name + ' moved an icon');
+    assert(frames.every(frame => !frame.overflow));
+    assert.equal(await page.locator('body.sliding').count(), 0);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(width => document.querySelector('aside').getBoundingClientRect().width === width, wideRail);
   // A project has one color on its shortcut, heading and cards.
   const tone = async locator => (await locator.getAttribute('class')).match(/tone-\d/)[0];
@@ -2137,7 +2165,10 @@ try {
   await by('Create checkout', dialog).waitFor();
   await click('Cancel', dialog);
   await openCheckout(1);
-  assert.equal(await copy.count(), 0);
+  // The local address can be copied for the host. It never opens from here.
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copied.pop()), workspaces[0].endpoints[0].url);
+  assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(inventories, 5);
   await nav('Projects');
   await click('Add checkout');
@@ -2156,8 +2187,10 @@ try {
   await openCheckout(1, 'details');
   await fullReserved(oldStore).waitFor();
   await tab('services');
-  await env('storefront').getByText(/only opens on the computer that runs the app/).waitFor();
-  assert.equal(await env('storefront').getByText(endpoint.url, { exact: true }).count(), 0);
+  await env('storefront').getByText(/Opens only on the computer that runs the app/).waitFor();
+  // The address can be copied here. It is never a link.
+  await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
+  assert.equal(await page.locator('a[href*=".localhost:"]').count(), 0);
   await connection(endpoint).click();
   await env('storefront').getByText(endpoint.hostname, { exact: true }).waitFor();
   await page.getByText(/opens only on the host/).waitFor();
@@ -2166,7 +2199,7 @@ try {
   await click('Refresh');
   await env(other.hostname).waitFor();
   assert.equal(await application.innerText(), 'Ready');
-  assert.equal(await copy.count(), 0);
+  assert.equal(await copy.count(), 1);
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   workspaces[0] = pairedWorkspace;
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2176,7 +2209,7 @@ try {
   const certificateIssue = page.getByText(/check the private certificate chain/);
   await certificateIssue.waitFor();
   await noOverflow();
-  assert.equal(await copy.count(), 0);
+  assert.equal(await copy.count(), 1);
   assert.equal(await page.locator('main a').count(), 0);
   workspaces[0].shares = [{ ...exampleShare, audience: 'tailnet', url }];
   await click('Refresh');
@@ -2212,7 +2245,7 @@ try {
   await click('Refresh');
   await page.getByText('HTTP 200', { exact: true }).waitFor();
   await open.getByText(url, { exact: true }).click({ trial: true });
-  assert.equal(await copy.count(), 0);
+  assert.equal(await copy.count(), 1);
   assert.deepEqual(await copied(), []);
   assert.equal(await open.getAttribute('href'), url);
   assert.equal(await open.getAttribute('rel'), 'noopener noreferrer');
