@@ -209,7 +209,7 @@ pub(super) fn grant(view: View, value: &Value, share: &Value) -> Vec<String> {
     }
     let hint = match get("state") {
         "published" => {
-            "Compare visitor codes under Browser access in parcela ui. Check the app in the visitor browser."
+            "Compare visitor codes under Sharing in parcela ui. Check the app in the visitor browser."
         }
         "verifying" => {
             "Checking the device, private route and HTTPS. Wait for published in parcela status."

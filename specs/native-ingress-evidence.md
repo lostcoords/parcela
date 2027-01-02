@@ -21,6 +21,22 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Dashboard rebuilt around checkouts on 2027-01-02
+
+- **N8, N11, fixture only.** Projects shows one card per checkout. Each
+  checkout has its own page with Services, Sharing, Commands & data and
+  Details. Issues moved to the top of Projects, and the dashboard is light
+  only. `tests/fixtures/hmr/check-dashboard.mjs` passed in headless Chromium
+  for local and paired browsers, including one-use approvals, stale
+  revisions, rejected writes, focus, Back and Forward, and widths from 320
+  to 1366 pixels.
+- `cargo fmt --check`, Clippy, `cargo test` and `scripts/check` passed on
+  Linux x86-64.
+- **Not run.** The templates were edited by hand because Bun and the
+  Lostcoords UI checkout were unavailable, so `bun run check` still has to
+  confirm them. `scripts/check-native`, the VM checks, macOS and a live
+  paired device were not exercised with this layout.
+
 ## Checkout disclosure and icon controls on 2026-12-28
 
 - **B1, B3, partial.** For jj change `ulmuooqr` the macOS dashboard

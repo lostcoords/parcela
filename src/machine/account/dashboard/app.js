@@ -12,9 +12,8 @@
   const views = {
     projects: 'Projects',
     services: 'Services',
+    access: 'Sharing',
     pulls: 'Pull requests',
-    access: 'Browser access',
-    issues: 'Issues',
     settings: 'Settings'
   };
   const dialog = $('dialog');
@@ -27,7 +26,11 @@
   let query = '';
   let filter = 'all';
   let project = null;
-  let expanded = null;
+  let checkout = null;
+  let tab = 'services';
+  let routes = [];
+  let step = -1;
+  let planView = null;
   let openPanels = new Set();
   let polling = null;
   let reservations = null;
@@ -218,18 +221,15 @@
       $('#gate').hidden = true;
       $('#dashboard').hidden = false;
       if (render) {
-        document.documentElement.dataset.theme = state.preferences.theme === 'auto' ? 'system' : state.preferences.theme;
         document.body.classList.toggle('compact', state.preferences.compact);
         syncLogs?.();
         sidebar();
-        if ((view === 'pulls' && !canOpenPulls()) ||
-            (project && !state.workspaces.some(ws => ws.project === project))) navigate('projects');
-        else if (first) navigate(view);
+        if (first) navigate(view);
+        else if (gone()) show(routes[step] = gone());
         else renderContent();
-      } else if (view === 'access') {
+      } else {
         document.querySelectorAll('.visitors').forEach(updateVisitors);
-      } else if (view === 'settings') {
-        $('#renewal').textContent = renewal();
+        if (view === 'settings') $('#renewal').textContent = renewal();
       }
       if (reason === 'manual') notify('Updated just now');
     } catch (error) {
@@ -238,7 +238,7 @@
       else if (network.hidden) {
         network.replaceChildren(icon('issues'), 'Connection interrupted. Showing the last received state.');
         network.hidden = false;
-        if (['projects', 'services', 'access'].includes(view)) renderContent();
+        renderContent();
       }
     } finally {
       if (polling === request) polling = null;
@@ -305,27 +305,27 @@
   }
 
   function sidebar() {
-    const nav = $('nav');
+    const nav = $('aside nav');
     if (!nav.childElementCount) {
       for (const [id, name] of Object.entries(views)) {
         const item = button(name, () => navigate(id), { glyph: id, variant: 'row' });
         item.id = 'nav-' + id;
-        if (id === 'issues') item.append(count(0));
+        if (id === 'projects') item.append(count(0));
         nav.append(item);
       }
     }
-    $('#nav-pulls').hidden = !canOpenPulls();
-    const issues = $('#nav-issues .count');
+    $('#nav-pulls').hidden = !inboxHost();
+    const issues = $('#nav-projects .count');
     const total = state.workspaces.filter(hasIssue).length + Number(state.health.edge !== 'connected');
     issues.textContent = total;
     issues.hidden = !total;
+    issues.setAttribute('aria-label', noun(total, 'issue'));
     const shortcuts = $('#shortcuts');
     const focused = shortcuts.querySelector(':focus')?.dataset.project;
-    const groups = byProject(state.workspaces);
-    shortcuts.replaceChildren(element('h2', '', 'Your projects', text(groups.size)));
-    for (const [id, items] of groups) {
+    shortcuts.replaceChildren(element('h2', '', 'Your projects'));
+    for (const [id, items] of byProject(state.workspaces)) {
       const name = clean(id);
-      const link = button('', () => navigate('projects', id), { variant: 'row' });
+      const link = button('', () => navigate('projects', { project: id }), { variant: 'row' });
       link.append(projectMark(id), text(name, 'shortcut-name'));
       if (items.some(ws => hasIssue(ws) || failedService(ws))) link.append(text('', 'offline'));
       link.append(count(items.length));
@@ -336,7 +336,7 @@
       if (focused === id) link.focus({ preventScroll: true });
     }
     shortcuts.hidden = !state.workspaces.length;
-    markCurrentProject();
+    markCurrent();
     const { account, health } = state;
     const edge = button('HTTPS edge', () => navigate('settings'), { variant: 'row', classes: 'edge' });
     edge.prepend(text('', health.edge === 'connected' ? 'online' : 'offline'));
@@ -349,9 +349,10 @@
         div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
   }
 
-  function markCurrentProject() {
-    for (const item of document.querySelectorAll('#shortcuts button')) {
-      if (project === item.dataset.project) item.setAttribute('aria-current', 'page');
+  function markCurrent() {
+    for (const item of $('aside').querySelectorAll('nav button, #shortcuts button')) {
+      const current = item.dataset.project ? project === item.dataset.project : !project && item.id === 'nav-' + view;
+      if (current) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     }
   }
@@ -360,72 +361,93 @@
     $('#menu').setAttribute('aria-expanded', String(open));
   }
 
-  function navigate(next, projectId = null, open = null, restore = null) {
-    // Keep searches and checkout paths out of the URL and browser storage.
-    const from = projectId && !project && $('#search') ? {
-      view, filter, search: $('#search').value, scroll: window.scrollY, focus: document.activeElement?.dataset.key
-    } : null;
+  // Back and Forward work inside this tab. The browser only stores a step
+  // number, so searches, paths and workspace IDs never reach its history.
+  function navigate(next, target = {}) {
+    remember();
+    routes.length = ++step;
+    routes.push({ view: next, ...target });
+    if (step) history.pushState({ step }, '');
+    else history.replaceState({ step }, '');
+    show(routes[step]);
+  }
+
+  function remember() {
+    if (step < 0 || !routes[step]) return;
+    Object.assign(routes[step], { query: $('#search')?.value || '', filter, tab, scroll: window.scrollY,
+      focus: document.activeElement?.dataset.key });
+  }
+
+  // Leave a page whose project, checkout or inbox no longer exists.
+  function gone() {
+    if (view === 'pulls' && !inboxHost()) return { view: 'projects' };
+    if (project && !state.workspaces.some(ws => ws.project === project)) return { view: 'projects' };
+    return checkout && !currentCheckout() ? { view: 'projects', project } : null;
+  }
+
+  const currentCheckout = () => state.workspaces.find(ws => ws.workspace === checkout);
+
+  function show(route) {
     menu(false);
-    view = next;
+    ({ view, project = null, checkout = null } = route);
+    tab = route.tab || 'services';
+    filter = route.filter || 'all';
+    query = route.query?.trim().toLowerCase() || '';
     reservations = null;
+    planView = null;
     if (view === 'projects') readReservations();
-    project = projectId;
-    expanded = open;
-    markCurrentProject();
-    query = restore?.search.trim().toLowerCase() || '';
-    filter = restore?.filter || 'all';
-    for (const item of $('nav').children) {
-      if (!project && item.id === 'nav-' + view) item.setAttribute('aria-current', 'page');
-      else item.removeAttribute('aria-current');
-    }
-    document.title = (project ? clean(project) : views[view]) + ' · Parcela';
+    markCurrent();
+    const ws = currentCheckout();
+    const title = ws ? clean(ws.name) : project ? clean(project) : views[view];
+    document.title = title + ' · Parcela';
     const heading = $('#heading');
     const firstPage = !heading.hasChildNodes();
-    heading.textContent = views[view];
-    if (project) {
-      const list = from?.view || 'projects';
-      const back = button(views[list], () => navigate(list, null, null, from), { variant: 'ghost', classes: 'breadcrumb', glyph: 'expand' });
-      heading.replaceChildren(back, text(clean(project)));
-    }
+    heading.textContent = title;
+    breadcrumbs(ws);
     const actions = $('#actions');
     actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, variant: 'ghost' }));
-    if (view === 'projects') {
-      const checkouts = button('Checkouts', manageCheckouts, { glyph: 'branch', variant: 'ghost' });
-      checkouts.setAttribute('aria-haspopup', 'dialog');
-      actions.prepend(checkouts);
+    if (view === 'projects' && !ws) {
+      const add = button('Add checkout', () => addCheckout(), { glyph: 'plus', key: 'add-checkout' });
+      add.setAttribute('aria-haspopup', 'dialog');
+      actions.append(add);
     }
     const toolbar = $('#toolbar');
     toolbar.hidden = true;
     toolbar.replaceChildren();
-    if (view === 'projects' || view === 'services') {
+    if ((view === 'projects' && !ws) || view === 'services') {
       const search = searchField(view === 'services' ? 'Find a service or checkout' : 'Find a checkout or URL');
       search.id = 'search';
-      search.value = restore?.search || '';
+      search.value = route.query || '';
       search.setAttribute('aria-keyshortcuts', '/');
       search.addEventListener('input', () => {
         query = search.value.trim().toLowerCase();
-        if (project) expanded = null;
         renderContent();
       });
       const filters = div('filters');
       filters.id = 'filters';
-      const searchBox = element('label', 'search', icon('search'), search, element('kbd', '', '/'));
       filters.setAttribute('role', 'group');
       filters.setAttribute('aria-label', 'Filter by status');
       const summary = text('', 'muted');
       summary.id = 'summary';
       summary.setAttribute('role', 'status');
-      toolbar.append(searchBox, div('filter-row', filters, summary));
-      if (project) toolbar.append(checkoutSwitcher());
+      toolbar.append(filters, summary, element('label', 'search', icon('search'), search, element('kbd', '', '/')));
     }
     renderContent();
-    if (!firstPage) focusItem(restore?.focus);
-    window.scrollTo(0, restore?.scroll || 0);
-    if (open && view === 'projects') {
-      const selected = document.getElementById('checkout-' + open);
-      selected?.scrollIntoView({ block: 'nearest' });
-      selected?.querySelector('.disclosure, .checkout-title h2')?.focus({ preventScroll: true });
-    }
+    if (!firstPage) focusItem(route.focus);
+    window.scrollTo(0, route.scroll || 0);
+  }
+
+  function breadcrumbs(ws) {
+    const crumbs = $('#crumbs');
+    crumbs.replaceChildren();
+    crumbs.hidden = !project;
+    if (!project) return;
+    // Return to the list as it was, with its search and scroll position.
+    const from = routes[step - 1];
+    const list = from && !from.project ? from.view : 'projects';
+    const crumb = (title, open) => button(title, open, { variant: 'ghost', classes: 'crumb' });
+    crumbs.append(crumb(views[list], () => from && !from.project ? history.back() : navigate('projects')));
+    if (ws) crumbs.append(text('/', 'muted'), crumb(clean(project), () => navigate('projects', { project })));
   }
 
   function setFilters(entries) {
@@ -434,7 +456,6 @@
     for (const [value, [name, n]] of Object.entries(entries)) {
       const item = button(name, () => {
         filter = value;
-        if (project) expanded = null;
         renderContent();
       }, { key: 'filter-' + value, variant: 'row' });
       item.append(count(n));
@@ -458,13 +479,11 @@
         }
       }
     }
-    // Snapshot once before replacing the list, even with many open checkouts.
-    openPanels = new Set(Array.from(document.querySelectorAll('#content article details[open]:not([inert] *) > summary'),
+    openPanels = new Set(Array.from(document.querySelectorAll('#content details[open] > summary[data-key]'),
       summary => summary.dataset.key));
-    const pages = {
-      projects, services, access, pulls, issues, settings
-    };
-    $('#content').replaceChildren(pages[view]());
+    const ws = currentCheckout();
+    const pages = { projects, services, access, pulls, settings };
+    $('#content').replaceChildren(ws ? checkoutPage(ws) : pages[view]());
     if (focus) focusItem(focus);
   }
 
@@ -479,12 +498,12 @@
 
   function noResults() {
     return empty('No matches', 'Try another search or clear your filters.',
-      button('Clear filters', () => navigate(view, project)));
+      button('Clear filters', () => navigate(view, project ? { project } : {})));
   }
 
-  function manageCheckouts() {
-    openDialog('Checkouts');
-    const sources = state.workspaces.filter(ws => (!project || ws.project === project) && canRegisterSibling(ws));
+  function addCheckout(within = project) {
+    openDialog('Add a checkout');
+    const sources = state.workspaces.filter(ws => (!within || ws.project === within) && canRegisterSibling(ws));
     const instructions = div('instructions',
       note('Open the project folder in a terminal on the host. Review its commands and readiness checks.'),
       element('pre', 'command', 'parcela init'),
@@ -499,14 +518,21 @@
       footer.replaceChildren(button('Done', closeDialog, { variant: 'primary' }));
       return;
     }
-    const actions = div('actions checkout-actions');
-    const hint = note('Browse to register an existing checkout. New checkouts stay stopped until you start them.');
+    const choices = div('choices');
+    const choice = (glyph, title, description, open) => {
+      const item = button('', open, { variant: 'row', classes: 'choice' });
+      item.append(icon(glyph), div('stack', element('strong', '', title), text(description, 'muted')));
+      item.setAttribute('aria-label', title);
+      item.setAttribute('aria-description', description);
+      return item;
+    };
     const source = sourcePicker(sources, ws => {
-      actions.replaceChildren(
-        button('Browse checkouts', () => browseWorktrees(ws), { variant: 'primary', glyph: 'projects' }),
-        newWorktreeButton(ws));
-    });
-    panel.append(source, hint, actions, element('details', 'terminal',
+      choices.replaceChildren(
+        choice('plus', 'New checkout', 'Create a folder from the latest commit.', () => nameWorktree(ws)),
+        choice('projects', 'Browse checkouts', 'Register a folder you already have.', () => browseWorktrees(ws)),
+        choice('pulls', 'Prepare PR checkout', 'Use the exact commit of your own pull request.', () => pullCheckout(sources)));
+    }, within);
+    panel.append(source, choices, note('Checkouts stay stopped until you start them.'), element('details', 'terminal',
       element('summary', '', 'Add a different project from the terminal'), instructions));
   }
 
@@ -529,68 +555,6 @@
     const label = code(path);
     label.className = 'path';
     return label;
-  }
-
-  function checkoutTitle(ws, reveal) {
-    const key = ws.workspace;
-    const name = element(reveal ? 'h2' : 'strong', '', clean(ws.name));
-    const status = div('checkout-status', workspaceBadge(ws));
-    if (sharingIssues(ws).length) status.append(text('Sharing issue', 'badge busy'));
-    const identity = div('stack',
-      div('checkout-name', name, status, text(checkoutType(ws), 'checkout-kind')),
-      pathLabel(clean(ws.path)));
-    if (reveal) {
-      name.tabIndex = -1;
-      name.dataset.key = 'toggle-' + key;
-      return div('checkout-title', icon('branch'), identity);
-    }
-    const toggle = button('', () => toggleCheckout(key), { variant: 'row', classes: 'disclosure', key: 'toggle-' + key });
-    toggle.append(icon('expand'), identity);
-    toggle.setAttribute('aria-expanded', String(expanded === key));
-    if (expanded === key) toggle.setAttribute('aria-controls', 'details-' + key);
-    toggle.title = clean(ws.path);
-    return toggle;
-  }
-
-  function toggleCheckout(key) {
-    const previous = expanded;
-    expanded = previous === key ? null : key;
-    if (!getComputedStyle(document.documentElement).getPropertyValue('--checkout-motion').trim()) {
-      renderContent();
-      return;
-    }
-
-    const panelFor = id => document.getElementById('checkout-' + id)?.querySelector('.checkout-panel');
-    const hidden = { height: '0px', opacity: '0' };
-    const frame = panel => {
-      if (!panel) return hidden;
-      const { height, opacity } = getComputedStyle(panel);
-      return { height, opacity };
-    };
-    const leaving = panelFor(previous)?.firstElementChild;
-    const startExit = frame(leaving?.parentElement);
-    const startEnter = frame(panelFor(expanded));
-    renderContent();
-
-    const closed = document.getElementById('checkout-' + previous);
-    if (leaving && closed && !panelFor(previous)) {
-      // Keep only the visual exit. Controls leave the keyboard and accessibility tree immediately.
-      const panel = div('checkout-panel', leaving);
-      panel.inert = true;
-      closed.append(panel);
-      slideCheckout(panel, startExit, hidden, () => panel.remove());
-    }
-    const entering = panelFor(expanded);
-    if (entering) slideCheckout(entering, startEnter, frame(entering), () => entering.classList.remove('sliding'));
-  }
-
-  function slideCheckout(panel, from, to, finish) {
-    const style = getComputedStyle(panel);
-    const duration = style.getPropertyValue(panel.inert ? '--lc-duration-exit-sm' : '--lc-duration-enter-sm').trim();
-    const milliseconds = parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000);
-    const easing = style.getPropertyValue(panel.inert ? '--lc-ease-accelerate' : '--lc-ease-decelerate').trim();
-    panel.classList.add('sliding');
-    panel.animate([from, to], { duration: milliseconds, easing, fill: 'backwards' }).finished.then(finish, finish);
   }
 
   function localUrl(hostname) {
@@ -668,7 +632,7 @@
       ep.route !== 'published' ? text(label(ep.route), 'route-state') : null);
     const href = address(ws, ep);
     const url = code(endpointUrl(ep) || 'Invalid local URL');
-    if (!href) return { row: div('address', audience, url) };
+    if (!href) return div('address', audience, url);
 
     const link = appLink(href, 'open-' + ep.hostname, url);
     link.classList.add('local-url');
@@ -677,7 +641,7 @@
     const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + ep.hostname, true);
     link.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
-    return { row: div('address', audience, link), copy };
+    return div('address', audience, link, copy);
   }
 
   function copyButton(label, value, message, key, iconOnly = false) {
@@ -728,19 +692,16 @@
       reserved.set(ws.workspace, inactive);
     }
 
-    // Reveal the actual match. A checkout's primary app may be unrelated
-    // to a secondary service, private address or inactive reservation.
-    const showDetails = new Set();
+    // Show the address or service that matched when the card would hide it.
+    const hits = new Map();
     const entries = state.workspaces.filter(ws => {
       if (project && ws.project !== project) return false;
-      if (!query) return true;
-      if (matches(...endpoints(ws).flatMap(e => [e.service, e.url, e.backend_port]),
+      if (!query || matches(...checkoutFields(ws))) return true;
+      const found = [...endpoints(ws).flatMap(e => [e.url, e.service, e.backend_port]),
         ...currentGrants(ws).flatMap(g => [g.url, audience(g), networkName(g)]), ...reserved.get(ws.workspace),
-        ...Object.values(ws.ports || {}), ...(ws.services || []).map(s => s.name))) {
-        showDetails.add(ws.workspace);
-        return true;
-      }
-      return matches(...checkoutFields(ws));
+        ...Object.values(ws.ports || {}), ...(ws.services || []).map(s => s.name)].filter(field => matches(field));
+      hits.set(ws.workspace, new Set(found.map(field => clean(field))));
+      return found.length;
     });
     const groups = {
       all: entries,
@@ -755,67 +716,280 @@
     }
     if (!groups[filter]) filter = 'all';
     setFilters(Object.fromEntries(Object.entries(groups).map(([id, items]) => [id, [label(id), items.length]])));
-    if (project) updateSwitcher(groups[filter]);
     const grouped = byProject(groups[filter]);
     $('#summary').textContent = (project ? '' : noun(grouped.size, 'project') + ' · ') +
       noun(groups[filter].length, 'checkout');
     $('#toolbar').hidden = !state.workspaces.length;
-    if (!state.workspaces.length) return empty('No projects yet', 'Add a checkout to review its commands before the first run.',
-      button('View instructions', manageCheckouts), 'projects');
+    if (!state.workspaces.length) return div('sections', attention(),
+      empty('No projects yet', 'Add a checkout to review its commands before the first run.',
+        button('View instructions', () => addCheckout()), 'projects'));
 
     const body = div('sections');
+    const problems = !query && filter === 'all' && attention();
+    if (problems) body.append(problems);
     if (!loading && (!names || checked !== state.health.usage?.names)) {
       body.append(div('warning', icon('issues'), 'Some reserved names could not be checked. Refresh to try again.'));
     }
     if (!grouped.size) body.append(loading ? note('Checking reserved names…') : noResults());
     for (const [id, items] of grouped) {
-      const table = element('section', project ? 'table' : 'project-group');
-      if (!project) table.append(projectHeader(id, items));
-      for (const ws of items) {
-        if (project && expanded && expanded !== ws.workspace) continue;
-        table.append(checkoutRow(ws, reserved.get(ws.workspace), !!project || showDetails.has(ws.workspace)));
+      const plots = div('parcels', ...items.map(ws => parcel(ws, hits.get(ws.workspace))));
+      const siblings = state.workspaces.filter(ws => ws.project === id);
+      if (!query && filter === 'all' && siblings.some(canRegisterSibling)) {
+        const free = button('New checkout', () => addCheckout(id), { variant: 'row', glyph: 'plus', classes: 'free-parcel', key: 'free-' + id });
+        free.setAttribute('aria-description', 'In ' + clean(id));
+        free.setAttribute('aria-haspopup', 'dialog');
+        plots.append(free);
       }
-      body.append(table);
+      const title = element('h2', '', projectMark(id),
+        button(clean(id), () => navigate('projects', { project: id }), { variant: 'ghost', classes: 'project-link', key: 'project-' + id }));
+      body.append(element('section', 'project-group', project ? null : title, plots));
     }
     return body;
   }
 
-  function checkoutSwitcher() {
-    const select = element('select');
-    select.id = 'checkout-selector';
-    select.setAttribute('aria-label', 'Choose checkout');
-    select.addEventListener('change', () => {
-      expanded = select.value || null;
-      renderContent();
-    });
-    return element('label', 'switcher', icon('branch'), text('Checkout'), select);
-  }
-
-  function updateSwitcher(items) {
-    const select = $('#checkout-selector');
-    select.parentElement.hidden = items.length < 2;
-    if (!items.some(ws => ws.workspace === expanded)) expanded = null;
-    // Leave the native menu open when a poll only changes service state.
-    const options = items.map(ws => [ws.workspace, clean(ws.name) + ' · ' + clean(ws.path)]);
-    options.unshift(['', 'All checkouts']);
-    if (select.length !== options.length || options.some(([id, name], i) =>
-      select[i].value !== id || select[i].textContent !== name)) {
-      select.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
+  // One line per problem. The checkout page has the full report.
+  function attention() {
+    const list = div('attention');
+    const row = (title, problem, ...actions) => list.append(
+      div('attention-row', icon('issues'), div('', element('strong', '', title), element('p', '', problem)), div('actions', ...actions)));
+    if (state.health.edge !== 'connected' && !project) {
+      row('HTTPS edge unavailable', 'Your user service cannot confirm its connection to the HTTPS edge.',
+        button('View settings', () => navigate('settings'), { key: 'issue-edge' }));
     }
-    if (select.value !== (expanded || '')) select.value = expanded || '';
+    for (const ws of state.workspaces) {
+      if (!hasIssue(ws) || (project && ws.project !== project)) continue;
+      const problems = [...(hasLocalIssue(ws) ? [remedy(ws)] : []),
+        ...sharingIssues(ws).map(share => shareProblem(share) + '. ' + shareAdvice(share))];
+      row(clean(ws.project) + ' / ' + clean(ws.name), problems.join(' '),
+        button('Inspect', () => openCheckout(ws, hasLocalIssue(ws) ? 'services' : 'sharing'), { key: 'issue-' + ws.workspace }));
+    }
+    if (!list.childElementCount) return null;
+    return element('section', 'needs-attention', element('h2', '', 'Needs attention'), list);
   }
 
-  function projectHeader(id, items) {
-    const open = button(clean(id), () => navigate('projects', id), { variant: 'ghost', classes: 'project-link', key: 'project-' + id });
-    const title = element('h2', '', projectMark(id), open, count(items.length));
-    return div('project-head', title);
-  }
+  const openCheckout = (ws, tab) => navigate('projects', { project: ws.project, checkout: ws.workspace, tab });
 
-  function logButton(ws) {
-    const open = button('Logs', () => logs(ws), {
-      glyph: 'logs', only: true, tooltip: 'Logs for ' + clean(ws.name), variant: 'ghost', key: 'logs-' + ws.workspace
-    });
+  function parcel(ws, hits) {
+    const key = ws.workspace;
+    const open = button(clean(ws.name), () => openCheckout(ws), { variant: 'row', classes: 'parcel-open', key: 'checkout-' + key });
+    open.title = clean(ws.path);
     open.setAttribute('aria-description', clean(ws.path));
+    const local = endpoints(ws);
+    const primary = local.find(ep => address(ws, ep)) || local[0];
+    const shared = privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
+    const urls = ws.active && primary ? div('urls', shared || urlLabel(ws, primary)) : null;
+    if (urls && local.length > 1) urls.append(count('+' + (local.length - 1)));
+    const services = serviceEntries(ws, local).length;
+    const size = hasLiveRun(ws) && services ? noun(services, 'service') : checkoutType(ws);
+    const item = element('article', 'parcel',
+      div('parcel-head', plot(ws), div('parcel-name', open, pathLabel(clean(ws.path)), checkoutStatus(ws))), urls,
+      hits?.size ? div('hits', ...Array.from(hits, hit => code(hit))) : null,
+      div('parcel-foot', text(size, 'muted'), checkoutActions(ws, true)));
+    item.id = 'checkout-' + key;
+    return item;
+  }
+
+  function checkoutStatus(ws) {
+    const shared = currentGrants(ws).some(share => shareState(share) === 'published');
+    return div('checkout-status', workspaceBadge(ws),
+      sharingIssues(ws).length ? text('Sharing issue', 'badge busy') : shared ? text('Shared', 'badge shared') : null);
+  }
+
+  // A checkout drawn as a plot of land with one building per service.
+  // Height and color follow the reported state of that service.
+  function plot(ws) {
+    const shape = (tag, attributes, ...children) => {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+      node.append(...children);
+      return node;
+    };
+    const points = corners => corners.map(([x, y, z]) => [48 + (x - y) * 42, 34 + (x + y) * 21 - z]
+      .map(n => n.toFixed(1)).join()).join(' ');
+    const face = (name, ...corners) => shape('polygon', { class: name, points: points(corners) });
+    const box = (x0, y0, x1, y1, base, top) => [
+      face('left', [x0, y1, top], [x1, y1, top], [x1, y1, base], [x0, y1, base]),
+      face('right', [x1, y0, top], [x1, y1, top], [x1, y1, base], [x1, y0, base]),
+      face('top', [x0, y0, top], [x1, y0, top], [x1, y1, top], [x0, y1, top])];
+
+    const entries = serviceEntries(ws, endpoints(ws)).slice(0, 9);
+    const side = Math.max(1, Math.ceil(Math.sqrt(entries.length)));
+    const drawing = shape('svg', { class: 'plot', viewBox: '4 10 88 74', 'aria-hidden': 'true' },
+      shape('g', { class: 'ground' }, ...box(0, 0, 1, 1, -6, 0)));
+    entries.forEach(({ service }, index) => {
+      const status = ws.active ? service?.status || 'pending' : 'stopped';
+      const tone = status === 'running' ? 'good' : ['exited', 'failed', 'unavailable'].includes(status) ? 'bad' : status === 'stopped' ? 'idle' : 'busy';
+      const height = { good: 22, busy: 10, bad: 5, idle: 0 }[tone];
+      const size = 0.84 / side;
+      const gap = size * 0.14;
+      const x = 0.08 + (index % side) * size;
+      const y = 0.08 + Math.floor(index / side) * size;
+      drawing.append(shape('g', { class: 'building ' + tone }, ...box(x + gap, y + gap, x + size - gap, y + size - gap, 0, height)));
+    });
+    return drawing;
+  }
+
+  function checkoutActions(ws, compact = false) {
+    const key = ws.workspace;
+    const actions = div('actions');
+    if (ws.run && !preparationPending(ws)) actions.append(logButton(ws, compact));
+    if (retirementPending(ws)) {
+      actions.append(button('Finish retirement', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + key }));
+    } else if (preparationPending(ws)) {
+      actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
+    } else if (canStart(ws)) {
+      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', variant: compact ? 'outline' : 'primary', key: 'start-' + key }));
+    } else if (canStop(ws)) {
+      actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
+    }
+    return actions;
+  }
+
+  const checkoutTabs = { services: 'Services', sharing: 'Sharing', plan: 'Commands & data', details: 'Details' };
+
+  function checkoutPage(ws) {
+    const local = endpoints(ws);
+    const entries = serviceEntries(ws, local);
+    const primary = local.find(ep => address(ws, ep));
+    const actions = checkoutActions(ws);
+    if (primary) {
+      const open = appLink(address(ws, primary), 'open-app-' + ws.workspace, 'Open app');
+      open.classList.add('open-app');
+      actions.append(open);
+    }
+    const head = div('checkout-head', plot(ws), div('checkout-identity',
+      div('actions', checkoutStatus(ws), text(checkoutType(ws), 'muted')), pathLabel(clean(ws.path))), actions);
+
+    const tabs = element('nav', 'tabs');
+    tabs.setAttribute('aria-label', 'Checkout');
+    for (const [id, name] of Object.entries(checkoutTabs)) {
+      const item = button(name, () => {
+        tab = id;
+        renderContent();
+      }, { variant: 'row', key: 'tab-' + id });
+      if (id === 'sharing' && currentGrants(ws).length) item.append(count(currentGrants(ws).length));
+      if (id === tab) item.setAttribute('aria-current', 'true');
+      tabs.append(item);
+    }
+    const bodies = { services: servicesTab, sharing: sharingTab, plan: planTab, details: detailsTab };
+    const body = element('article', 'checkout-page', head, tabs, div('tab-body', ...bodies[tab](ws, entries).filter(Boolean)));
+    body.id = 'checkout-' + ws.workspace;
+    return body;
+  }
+
+  function servicesTab(ws, entries) {
+    const body = [];
+    if (hasLocalIssue(ws)) body.push(div('warning', icon('issues'), div('', element('p', '', remedy(ws)),
+      ws.reason ? code(clean(ws.reason)) : null)));
+    // A service row shows its own sharing problem. Keep the ones without a row.
+    body.push(...sharingIssues(ws).filter(share => !entries.some(({ ep }) => ep?.service === share.service)).map(manageAccess));
+    if (ws.teardown || ws.teardown_error) body.push(fields({
+      ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
+      ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {})
+    }));
+    if (ws.waiting?.length) body.push(note('Waiting for ' + ws.waiting.join(', ')));
+    if (!ws.run && canStart(ws)) {
+      body.push(note('This checkout has not run yet. Choose Start to review its commands and data.'), terminalStart(ws));
+    }
+    if (entries.length) body.push(processGroup(!ws.active && !retirementPending(ws) ? 'Last run' : 'Running now', 'services', entries));
+    const hooks = (ws.services || []).filter(service => hookLabel(ws, service.name));
+    if (hooks.length) {
+      body.push(processGroup(ws.teardown ? 'Run hooks' : 'Startup hooks', 'run-hooks',
+        hooks.map(service => ({ ws, name: service.name, service }))));
+    }
+    return body.length ? body : [note('No services reported for this checkout.')];
+  }
+
+  function sharingTab(ws, entries) {
+    const grants = currentGrants(ws);
+    if (!state.capabilities.lan && !state.capabilities.tailnet && !grants.length) {
+      return [empty('Only this machine can open these apps',
+        'This account has no LAN or tailnet publishing permission. Ask the administrator to enable sharing.', null, 'monitor')];
+    }
+    const offers = entries.filter(({ ep }) => ep && !grantsFor(ws, ep).length);
+    const rows = offers.map(({ ep }) => {
+      const controls = serviceControls(ws, ep);
+      return div('offer', div('stack', element('strong', '', clean(ep.service)), text('Private to this machine', 'muted')),
+        controls.childElementCount ? controls : text(ws.ready ? 'Not ready to share' : 'Start this checkout to share', 'muted'));
+    });
+    return [grants.length ? div('cards', ...grants.map(share => grantCard(ws, share))) : null,
+      rows.length ? section('Share a service', note('Share one service at a time. Each visitor needs your approval, even on the same network.'), ...rows) : null,
+      !grants.length && !rows.length ? note('This checkout has no web service to share.') : null];
+  }
+
+  // Keep the loaded plan through ordinary polls. Read it again when the
+  // workspace changes, because every action here is bound to its revision.
+  function planTab(ws) {
+    const key = JSON.stringify([ws.workspace, ws.revision, ws.state, ws.active, ws.reason, ws.checkout_state]);
+    if (planView?.key === key) return [planView.node];
+    const node = div('plan-view');
+    const load = planView = { key, node };
+    const message = retirementPending(ws) ? 'Finish retirement before reviewing another start.'
+      : ws.checkout_state !== 'verified' || ws.state === 'uncertain' ? remedy(ws) : null;
+    node.append(note(message || 'Reading the current plan…'));
+    if (!message) readPlan(ws).then(plan => {
+      if (planView !== load) return;
+      const run = section('Commands');
+      commands(plan, run);
+      if (ws.environment_file) {
+        run.append(element('h3', '', 'Private environment'), code(clean(ws.environment_file)),
+          note('Optional. Save a JSON object here with permissions 600. Strings set variables and null removes them. Trusted commands can read every value. Stop and start to apply edits.'));
+      }
+      const data = section('Data');
+      dataReview(ws, plan, data);
+      teardownReview(ws, plan, data, true);
+      node.replaceChildren(run, data);
+    }).catch(error => {
+      if (planView !== load) return;
+      node.replaceChildren(div('warning', icon('issues'), error.message || 'The current plan could not be verified.'),
+        button('Try again', () => { planView = null; renderContent(); }, { key: 'retry-plan' }));
+    });
+    return [node];
+  }
+
+  function detailsTab(ws, entries) {
+    const processes = entries.map(entry => entry.service).filter(s => ws.active && s?.pid);
+    const about = section('Checkout', fields({
+      Folder: code(clean(ws.path)),
+      ...(ws.data_location ? { 'Data location': dataLocation(ws.data_location) } : {}),
+      'Workspace ID': code(ws.workspace),
+      'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started',
+      'Run supervisor': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live run supervisor reported',
+      ...(processes.length ? { 'Service PIDs': code(processes.map(s => clean(s.name) + ' ' + s.pid).join(' · ')) } : {}),
+      ...(Object.keys(ws.ports || {}).length ? { [ws.active ? 'Allocated ports' : 'Last allocated ports']:
+        code(Object.entries(ws.ports).map(([name, port]) => name + ' ' + port).join(' · ')) } : {})
+    }));
+    const versioned = ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs);
+    if (versioned) {
+      const title = ws.vcs === 'git' ? 'List Git worktrees' : 'List jj workspaces';
+      about.append(fields({ [privateDevice ? title + ' on the host' : title]: code('parcela -w ' + ws.workspace + ' status --worktrees') }),
+        button('Inspect checkout', () => {
+          openDialog('Checkout status', true);
+          panel.append(fields({ Checkout: code(clean(ws.path)), 'Workspace ID': code(ws.workspace) }));
+          checkoutInspection(ws, true);
+          footer.replaceChildren(button('Done', closeDialog, { variant: 'ghost' }));
+        }, { glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
+    }
+    const { names, loading } = reservations;
+    const current = new Set(endpoints(ws).map(ep => ep.hostname));
+    const reserved = (names?.[ws.workspace] || []).filter(host => !current.has(host)).map(localUrl).filter(Boolean);
+    const inactive = element('section', 'card reserved', element('h2', '', 'Reserved names'));
+    if (loading) inactive.append(note('Checking reserved names…'));
+    else if (!names) inactive.append(note('Some reserved names could not be checked. Refresh to try again.'));
+    else if (reserved.length) inactive.append(
+      note('These addresses are inactive. They count toward your quota until you retire this checkout.'), ...reserved.map(url => code(url)));
+    else inactive.append(note('This checkout has no inactive addresses.'));
+    const remove = canRetire(ws) && !retirementPending(ws)
+      ? section('Remove checkout', note('Give up its registration and addresses. Your folder and data stay in place.'),
+        button('Remove checkout', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + ws.workspace }))
+      : section('Remove checkout', note(retirementPending(ws) ? 'Finish the interrupted retirement first.' : 'Stop this checkout before you remove it.'));
+    return [about, inactive, remove];
+  }
+
+  function logButton(ws, compact) {
+    const open = button('Logs', () => logs(ws), {
+      glyph: 'logs', only: compact, tooltip: 'Logs for ' + clean(ws.name), variant: compact ? 'ghost' : 'outline', key: 'logs-' + ws.workspace
+    });
     open.setAttribute('aria-haspopup', 'dialog');
     return open;
   }
@@ -851,127 +1025,8 @@
   // A retiring checkout may have already released its last endpoint.
   const endpoints = ws => retirementPending(ws) ? [] : ws.endpoints;
 
-  function checkoutRow(ws, reserved, reveal) {
-    const key = ws.workspace;
-    const open = reveal || expanded === key;
-    const actions = div('actions');
-    if (ws.run && !preparationPending(ws)) actions.append(logButton(ws));
-    if (retirementPending(ws)) {
-      actions.append(button('Finish retirement', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + key }));
-    } else if (preparationPending(ws)) {
-      actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
-    } else if (canStart(ws)) {
-      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', only: true, tooltip: 'Start checkout', key: 'start-' + key }));
-    } else if (canStop(ws)) {
-      actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), {
-        glyph: 'stop', only: !ws.release_pending, tooltip: 'Stop checkout', key: 'stop-' + ws.run
-      }));
-    } else if (ws.checkout_state !== 'verified' || ws.state === 'uncertain') {
-      if (!open) actions.append(button('Inspect', () => navigate('projects', project, key), { key: 'inspect-' + key }));
-    } else {
-      actions.append(button('Inspect', () => review(ws, 'inspect'), { key: 'inspect-' + key }));
-    }
-    const local = endpoints(ws);
-    const entries = serviceEntries(ws, local);
-    const row = div('row checkout', checkoutTitle(ws, reveal));
-    if (!open) {
-      const primary = local.find(e => address(ws, e)) || local[0];
-      const app = privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
-      const urls = div('urls', app || urlLabel(ws, primary));
-      if (local.length > 1) urls.append(count('+' + (local.length - 1)));
-      row.append(urls);
-    }
-    if (entries.length && hasLiveRun(ws)) {
-      const size = noun(entries.length, 'service');
-      if (reveal) {
-        row.append(div('service-count', icon('services'), size));
-      } else {
-        const jump = button(size, () => navigate('projects', ws.project, key),
-          { variant: 'ghost', classes: 'service-jump', key: 'services-' + key, glyph: 'services' });
-        jump.setAttribute('aria-description', clean(ws.path));
-        row.append(jump);
-      }
-    }
-    row.append(actions);
-    const item = element('article', open ? 'checkout-card expanded' : 'checkout-card', row);
-    item.id = 'checkout-' + key;
-    if (open) {
-      const body = div('checkout-panel', details(ws, reserved, entries));
-      body.id = 'details-' + key;
-      item.append(body);
-    }
-    return item;
-  }
-
   function dataLocation(location) {
     return { home: 'Home directory', installation: 'Installation state' }[location];
-  }
-
-  function details(ws, reserved, entries) {
-    const body = div('details');
-    if (hasLocalIssue(ws)) body.append(div('warning', icon('issues'), remedy(ws)));
-    if (ws.teardown || ws.teardown_error) body.append(fields({
-      ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
-      ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {})
-    }));
-    if (ws.waiting?.length) body.append(note('Waiting for ' + ws.waiting.join(', ')));
-    if (!ws.run && canStart(ws)) {
-      body.append(note('This checkout has not run yet. Choose Start to review its commands and data.'), terminalStart(ws));
-    }
-    if (entries.length) {
-      const title = !ws.active && !retirementPending(ws) ? 'Last run' : 'Services';
-      body.append(processGroup(title, 'services', entries));
-    }
-    const hooks = (ws.services || []).filter(service => hookLabel(ws, service.name));
-    if (hooks.length) {
-      body.append(processGroup(ws.teardown ? 'Run hooks' : 'Startup hooks', 'run-hooks',
-        hooks.map(service => ({ ws, name: service.name, service }))));
-    }
-    if (privateDevice && entries.some(entry => entry.ep) && !state.capabilities.tailnet && !state.capabilities.lan) {
-      body.append(note('App sharing is off for this account.'));
-    }
-    if (reserved.length) {
-      body.append(element('section', 'reserved', element('h3', '', 'Reserved names'),
-        div('reserved-list', note('These addresses are inactive. They count toward your quota until you retire this checkout.'),
-          ...reserved.map(url => code(url)))));
-    }
-    body.append(checkoutFooter(ws, entries));
-    return body;
-  }
-
-  function checkoutFooter(ws, entries) {
-    const actions = div('actions checkout-tools');
-    if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
-      actions.append(button('Inspect checkout', () => {
-        openDialog('Checkout status', true);
-        panel.append(fields({ Checkout: code(clean(ws.path)), 'Workspace ID': code(ws.workspace) }));
-        checkoutInspection(ws, true);
-        footer.replaceChildren(button('Done', closeDialog, { variant: 'ghost' }));
-      }, { variant: 'ghost', glyph: 'branch', key: 'inspect-checkout-' + ws.workspace }));
-    }
-    if (!retirementPending(ws) && ws.checkout_state === 'verified' && ws.state !== 'uncertain') {
-      actions.append(button('Commands & data', () => review(ws, 'inspect'), { variant: 'ghost', glyph: 'settings', key: 'data-' + ws.workspace }));
-    }
-    if (canRetire(ws) && !retirementPending(ws)) actions.append(button('Remove checkout', () => review(ws, 'retire'), { variant: 'danger', key: 'retire-' + ws.workspace }));
-    const technical = more('technical-' + ws.workspace, 'Technical details');
-    if (Object.keys(ws.ports || {}).length) {
-      technical.append(element('h3', '', ws.active ? 'Allocated ports' : 'Last allocated ports'),
-        div('ports', ...Object.entries(ws.ports).map(([name, port]) => code(name + ' ' + port))));
-    }
-    const processes = entries.map(entry => entry.service).filter(s => ws.active && s?.pid);
-    technical.append(fields({
-      ...(processes.length ? { 'Service PIDs': code(processes.map(s => clean(s.name) + ' ' + s.pid).join(' · ')) } : {}),
-      Checkout: code(clean(ws.path)),
-      ...(ws.data_location ? { 'Data location': dataLocation(ws.data_location) } : {}),
-      'Workspace ID': code(ws.workspace),
-      'Run supervisor': ws.owner_pid ? `PID ${ws.owner_pid}` : 'No live run supervisor reported',
-      'Run ID': ws.run ? code(ws.run) : ws.state === 'uncertain' ? 'Unknown' : 'Never started'
-    }));
-    if (ws.checkout_state === 'verified' && ['git', 'jj'].includes(ws.vcs)) {
-      const title = ws.vcs === 'git' ? 'List Git worktrees' : 'List jj workspaces';
-      technical.append(fields({ [privateDevice ? title + ' on the host' : title]: code('parcela -w ' + ws.workspace + ' status --worktrees') }));
-    }
-    return div('checkout-footer', technical, actions);
   }
 
   function routeHelp(ws, ep) {
@@ -1039,7 +1094,7 @@
   }
 
   function processGroup(title, classes, entries) {
-    const heading = element('h3', 'service-label', title);
+    const heading = element('h2', '', title);
     const rows = entries.map(({ ws, name, service, ep }) => serviceRow(ws, name, service, ep));
     return element('section', 'service-group', heading, div(classes, ...rows));
   }
@@ -1078,7 +1133,7 @@
     columns.setAttribute('aria-hidden', 'true');
     body.append(columns);
     for (const { ws, name, service, ep } of selected) {
-      const open = button('', () => navigate('projects', ws.project, ws.workspace),
+      const open = button('', () => openCheckout(ws),
         { variant: 'ghost', classes: 'project-link', key: 'checkout-link-' + ws.workspace + '-' + name });
       open.append(projectMark(ws.project), text(clean(ws.project)));
       const branch = div('branch', icon('branch'), code(clean(ws.name)));
@@ -1159,9 +1214,7 @@
       summary.setAttribute('aria-label', 'Connection details for ' + clean(name));
       connection.append(info);
     }
-    const { row: local, copy } = localAddress(ws, ep);
-    info.append(local);
-    if (copy) controls.prepend(copy);
+    info.append(localAddress(ws, ep));
     if (share) {
       const link = sharedApp(ws, share, true);
       const shared = div('address', div('audience', text(networkName(share)), text(label(shareState(share)), 'route-state')),
@@ -1250,14 +1303,17 @@
   const sharingIssues = ws => currentGrants(ws).filter(needsAttention);
 
   function manageAccess(share) {
-    const action = button('Manage access', () => navigate('access', null, share.id),
-      { glyph: 'access', key: 'access-' + share.id });
+    const ws = state.workspaces.find(item => currentGrants(item).includes(share));
+    const action = button('Manage access', () => openCheckout(ws, 'sharing'), { glyph: 'access', key: 'access-' + share.id });
     if (!needsAttention(share)) return action;
+    return div('warning', icon('issues'), div('', element('strong', '', shareProblem(share)),
+      element('p', '', shareAdvice(share)), div('actions', action)));
+  }
+
+  function shareProblem(share) {
     const problem = renewalPending(share) ? 'Certificate renewal pending'
       : label(clean(share.state)).replace(/^Mdns /, 'mDNS ').replace(/^Lan /, 'LAN ');
-    return div('warning', icon('issues'), div('',
-      element('strong', '', clean(share.service) + ' · ' + audience(share) + ' · ' + problem),
-      element('p', '', shareAdvice(share)), div('actions', action)));
+    return clean(share.service) + ' · ' + audience(share) + ' · ' + problem;
   }
 
   function serviceControls(ws, ep) {
@@ -1314,7 +1370,7 @@
 
   function requestDetails(visitor) {
     const values = { Peer: code(clean(visitor.peer)), Status: badge(visitor.state) };
-    if (visitor.code) values['Comparison code'] = code(clean(visitor.code));
+    if (visitor.code) values['Comparison code'] = element('code', 'comparison', clean(visitor.code));
     if (visitor.request_expires_in != null) values['Request ends'] = expiry(Date.now() / 1000 + visitor.request_expires_in);
     if (visitor.access_expires_in != null) values['Access ends'] = expiry(Date.now() / 1000 + visitor.access_expires_in);
     if (visitor.state === 'active') {
@@ -1546,32 +1602,18 @@
         devices.append(row);
       }
     }
-    return div('cards', dashboard, devices);
+    return [dashboard, devices];
   }
 
   function access() {
     const entries = state.workspaces.flatMap(ws => currentGrants(ws).map(share => ({ ws, share })));
-    entries.sort((a, b) => Number(b.share.id === expanded) - Number(a.share.id === expanded));
-    const cards = div('cards');
-    if ((state.capabilities.lan || state.capabilities.tailnet) && !entries.length) {
-      cards.append(section('Share an application', icon('access'),
-        note('Select a project and a running service. Each visitor needs your approval, even on the same network.'),
-        button('View projects', () => navigate('projects'), { glyph: 'projects', variant: 'primary' })));
+    if (entries.length) return div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share)));
+    if (state.capabilities.lan || state.capabilities.tailnet) {
+      return empty('Nothing is shared', 'Open a running checkout and choose Sharing. Each visitor needs your approval, even on the same network.',
+        button('View projects', () => navigate('projects'), { glyph: 'projects', variant: 'primary' }), 'access');
     }
-    cards.append(section('This browser',
-      fields({ Account: state.account.alias, Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
-      note(privateDevice ? 'Signing out pauses automatic sign-in in this browser. Choose Open dashboard to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
-      button('Sign out', signOut, { glyph: 'logout' })),
-    section('Local applications', icon('monitor'),
-      note('Other users on this machine can open a published local URL. Applications manage their own sign-in.'),
-      note('Opening an application does not grant dashboard access.'),
-      button('Browse projects', () => navigate('projects'), { glyph: 'projects' })));
-    if (!state.capabilities.lan && !state.capabilities.tailnet) cards.append(unsupported('Private sharing', 'This account has no LAN or tailnet publishing permission.'));
-    const remote = state.health.remote_dashboard;
-    if (!entries.length && !remote) return cards;
-    return div('sections',
-      entries.length ? div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share))) : null,
-      remote ? privateDashboard(remote) : null, cards);
+    return empty('Your apps stay on this machine', 'This account has no LAN or tailnet publishing permission. Ask the administrator to enable sharing.',
+      null, 'monitor');
   }
 
   function inboxHost() {
@@ -1583,27 +1625,18 @@
         !/(^|\.)(localhost|local|ts\.net)$/.test(host) && host !== location.hostname ? host : null;
   }
 
-  function canOpenPulls() {
-    return Boolean(inboxHost()) || state.workspaces.some(canRegisterSibling);
-  }
-
   function pulls() {
     const host = inboxHost();
-    const sources = state.workspaces.filter(canRegisterSibling);
     const inbox = section('Review inbox');
-    if (host) {
-      const open = element('a', 'url', text('Open ' + host), icon('open'));
-      open.href = 'https://' + host + '/';
-      open.target = '_blank';
-      open.rel = 'noopener noreferrer';
-      inbox.append(badge('read_only'), note('Sign in with GitHub on the review site to see incoming changes and open the diff.'), open);
-    } else {
-      inbox.append(badge('not_configured'), note('Ask the operator to connect a private review inbox for this account.'));
-    }
+    const open = element('a', 'url', text('Open ' + host), icon('open'));
+    open.href = 'https://' + host + '/';
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    inbox.append(badge('read_only'), note('Sign in with GitHub on the review site to see incoming changes and open the diff.'), open);
     const sandbox = section('Review sandbox');
-    if (host && state.capabilities.review_guests === true) {
+    if (state.capabilities.review_guests === true) {
       sandbox.append(note('Check the VM slot, review the exact commit and manage your preview on the review site. Closing the app tab leaves the VM running.'),
-        inbox.querySelector('a').cloneNode(true));
+        open.cloneNode(true));
     } else {
       sandbox.append(badge('disabled'), note('VM previews are disabled. Only the review site can launch, reopen or stop an approved preview.'));
     }
@@ -1617,11 +1650,6 @@
           { glyph: 'branch', key: 'pr-' + ws.workspace }), workspaceBadge(ws), code(clean(ws.path))));
       }
       page.prepend(local);
-    }
-    if (sources.length) {
-      page.prepend(section('Work on your own pull request',
-        note('Create a stopped checkout from a trusted local revision. Parcela checks the full commit ID before creating the folder. Nothing is fetched or run.'),
-        button('Prepare PR checkout', () => pullCheckout(sources), { variant: 'primary', glyph: 'branch', key: 'prepare-pr' })));
     }
     return page;
   }
@@ -1698,26 +1726,6 @@
     return 'Inspect the service logs and review commands before restarting.';
   }
 
-  function issues() {
-    const list = div('sections');
-    if (state.health.edge !== 'connected') {
-      list.append(section('Edge unavailable', note('Your user service cannot confirm its connection to the HTTPS edge.'),
-        button('View settings', () => navigate('settings'), { glyph: 'settings' })));
-    }
-    for (const ws of state.workspaces.filter(hasIssue)) {
-      const local = hasLocalIssue(ws);
-      const actions = div('actions', button('Inspect', () => navigate('projects', null, ws.workspace),
-        { glyph: 'projects', key: 'issue-' + ws.workspace }));
-      if (local && ws.run && !preparationPending(ws)) actions.append(logButton(ws));
-      if (ws.release_pending && canStop(ws)) actions.append(button('Finish stop', () => stop(ws), { glyph: 'stop', key: 'finish-' + ws.run }));
-      else if (canStart(ws)) actions.append(button('Review plan', () => review(ws, 'inspect'), { key: 'review-' + ws.workspace }));
-      list.append(section(div('project-title', clean(ws.name), workspaceBadge(ws)), code(clean(ws.path)),
-        ws.reason ? element('pre', 'reason', clean(ws.reason)) : null,
-        local ? note(remedy(ws)) : null, ...sharingIssues(ws).map(manageAccess), actions));
-    }
-    return list.childElementCount ? list : empty('No issues reported', 'Your user service reports no environment or HTTPS edge errors.', null, 'check');
-  }
-
   function renewal() {
     const { last_renewal_ms, observed_ms } = state.health;
     if (!last_renewal_ms || observed_ms < last_renewal_ms) return 'Not reported';
@@ -1757,31 +1765,27 @@
       certificate_invalid: 'Ask the administrator to check the system clock and issuer certificate.',
       unknown: 'Run parcela doctor in a terminal to check the edge and issuer.'
     }[issuer];
-    return div('cards',
-      section('Personal preferences',
-        element('h3', '', 'Theme'), preference('theme', [['System', 'auto'], ['Light', 'light'], ['Dark', 'dark']]),
-        element('h3', '', 'Density'), preference('compact', [['Comfortable', false], ['Compact', true]]),
-        note('Saved for ' + account.alias + ' on this machine.')),
-      section('Health', fields({
-        'HTTPS edge': badge(health.edge),
-        'Certificate issuer': badge(issuer),
-        'Last renewal': renewalTime,
-        'User service version': health.version,
-        'Edge version': health.edge_version,
-        'Issuer version': health.issuer_version,
-        Protocol: health.protocol
-      }), issuerNote ? note(issuerNote) : null, ...(health.warnings || []).map(note)),
-      section('Account', fields({
+    const group = (title, ...cards) => element('section', 'settings-group', element('h2', '', title), div('cards', ...cards.filter(Boolean)));
+    const remote = health.remote_dashboard;
+    return div('sections', group('Browsers',
+      section('This browser',
+        fields({ Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
+        note(privateDevice ? 'Signing out pauses automatic sign-in in this browser. Choose Open dashboard to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
+        button('Sign out', signOut, { glyph: 'logout' })),
+      ...(remote ? privateDashboard(remote) : [])),
+    group('Account',
+      section('Identity', fields({
         Alias: account.alias, Login: account.login, 'User ID': account.uid, 'User service PID': code(health.agent_pid)
-      }), button('Browser access', () => navigate('access'), { glyph: 'access' })),
-      section('Machine policy', fields({
-        Revision: health.revision,
-        Listener: `Loopback · HTTPS ${health.port}`,
-        'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
-        Sharing: [health.lan && 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address),
-          health.tailnet_apps && 'Tailnet · ' + clean(health.tailnet_apps)].filter(Boolean).join(', ') || 'Unavailable',
-        'Remote dashboard': health.remote_dashboard?.ready ? badge('ready') : 'Unavailable'
-      }), note('Only the installation administrator can change machine policy.')),
+      }), element('h3', '', 'Density'), preference('compact', [['Comfortable', false], ['Compact', true]])),
+      section('Account quotas', fields({
+        'Active runs': quota('runs', health.max_runs),
+        'Reserved names': quota('names', health.max_names),
+        'App streams': quota('streams', health.streams),
+        'Dashboard streams': quota('control_streams', health.control_streams)
+      }), note(health.usage
+        ? 'Each checkout lists the names kept by earlier launches. Dashboard controls have separate capacity.'
+        : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
+      health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
       personal && personal.status !== 'default' ? section('Account defaults',
         code(clean(personal.path)),
         invalid ? note('Fix the account file before starting new runs.') :
@@ -1792,16 +1796,25 @@
             } : {})
           }),
         full ? note('All personal slots are reserved. Check pending, active and closing runs.') : null,
-        note('Registered workspaces keep their original data location.')) : null,
-      section('Account quotas', fields({
-        'Active runs': quota('runs', health.max_runs),
-        'Reserved names': quota('names', health.max_names),
-        'App streams': quota('streams', health.streams),
-        'Dashboard streams': quota('control_streams', health.control_streams)
-      }), note(health.usage
-        ? 'Each checkout lists the names kept by earlier launches. Dashboard controls have separate capacity.'
-        : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
-      health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
+        note('Registered workspaces keep their original data location.')) : null),
+    group('Machine',
+      section('Health', fields({
+        'HTTPS edge': badge(health.edge),
+        'Certificate issuer': badge(issuer),
+        'Last renewal': renewalTime,
+        'User service version': health.version,
+        'Edge version': health.edge_version,
+        'Issuer version': health.issuer_version,
+        Protocol: health.protocol
+      }), issuerNote ? note(issuerNote) : null, ...(health.warnings || []).map(note)),
+      section('Machine policy', fields({
+        Revision: health.revision,
+        Listener: `Loopback · HTTPS ${health.port}`,
+        'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
+        Sharing: [health.lan && 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address),
+          health.tailnet_apps && 'Tailnet · ' + clean(health.tailnet_apps)].filter(Boolean).join(', ') || 'Unavailable',
+        'Remote dashboard': health.remote_dashboard?.ready ? badge('ready') : 'Unavailable'
+      }), note('Only the installation administrator can change machine policy.')),
       section('Certificates', fields({
         Dashboard: badge(certificate?.state),
         'Dashboard expires': expiry(certificate?.expires_at),
@@ -1809,7 +1822,7 @@
         'System trust': trust,
         'Root CA expires': expiry(health.expires_at),
         'Root SHA-256': health.trust_fingerprint ? code(health.trust_fingerprint) : null
-      }), note('Browsers may use a separate trust store. Compare this fingerprint with parcela doctor in your terminal.')));
+      }), note('Browsers may use a separate trust store. Compare this fingerprint with parcela doctor in your terminal.'))));
   }
 
 
@@ -1836,7 +1849,9 @@
     syncLogs = null;
     dialog.close();
     // A refresh can replace or remove the original trigger during review.
-    if (document.activeElement === document.body) focusItem(openerKey);
+    // Focus can also stay inside the closed dialog until the next frame.
+    const focused = document.activeElement;
+    if (focused === document.body || dialog.contains(focused)) focusItem(openerKey);
     panel.replaceChildren();
     footer.replaceChildren();
   }
@@ -1894,7 +1909,7 @@
     if (done) {
       if (confirmation) closeDialog();
       notify(success);
-      if (view === 'access') document.querySelectorAll('.visitors').forEach(updateVisitors);
+      document.querySelectorAll('.visitors').forEach(updateVisitors);
     } else {
       await refresh();
     }
@@ -1909,13 +1924,13 @@
       share.service === params.service && share.audience === params.audience);
     const current = state?.workspaces.find(item => item.workspace === ws.workspace && item.run === params.run);
     if (grant && current && currentGrants(current).some(share => share.id === grant.id)) {
-      navigate('access', null, grant.id);
+      openCheckout(current, 'sharing');
     }
   }
 
   function showCheckout(id) {
     const target = state?.workspaces.find(ws => ws.workspace === id);
-    if (target) navigate('projects', target.project === project ? project : null, id);
+    if (target) openCheckout(target);
   }
 
   function pauseAutomaticSignIn() {
@@ -2132,20 +2147,20 @@
     return fields({ 'Data directory': code(clean(plan.data.directory)) });
   }
 
-  function teardownReview(ws, plan, inspect) {
+  function teardownReview(ws, plan, into, inspect) {
     const { teardown, resource } = plan.data;
     if (!teardown) return;
-    panel.append(element('h3', '', 'Optional final teardown'),
+    into.append(element('h3', '', 'Optional final teardown'),
       element('pre', 'command', clean(teardown.command)),
       note('Stopping and retiring skip this hook. It runs only after a separate confirmation.'));
     if (!inspect) {
-      panel.append(note('To review teardown, expand the stopped checkout and choose Commands & data.'));
+      into.append(note('To review teardown, open Commands & data on the stopped checkout.'));
     } else if (privateDevice) {
-      panel.append(note('Teardown requires the local dashboard on the host.'));
+      into.append(note('Teardown requires the local dashboard on the host.'));
     } else if (!canStart(ws) || !teardown.review || !resource) {
-      panel.append(note('Teardown needs a stopped checkout, a matching data record, no unfinished setup and no Compose dependencies.'));
+      into.append(note('Teardown needs a stopped checkout, a matching data record, no unfinished setup and no Compose dependencies.'));
     } else {
-      panel.append(button('Review teardown', () => {
+      into.append(button('Review teardown', () => {
         confirmAction(ws, 'Run the final teardown hook?',
           'This command runs as ' + state.account.login + ' and can permanently delete data, including external databases. Back up what you need first. Once the final run starts, this registration cannot start again. Check the result and retire the registration separately.',
           'Run teardown', 'teardown', { digest: plan.digest, review: teardown.review }, 'Teardown requested', true);
@@ -2155,15 +2170,15 @@
     }
   }
 
-  function dataReview(ws, plan) {
+  function dataReview(ws, plan, into) {
     const { resource, retained, usage } = plan.data;
     const pending = resource?.setup.status === 'pending';
     const review = plan.data.retention_review;
     const digest = plan.digest;
     const writable = canStart(ws);
-    panel.append(element('h3', '', 'Current snapshot policy'), policy(plan.declared), element('h3', '', 'Workspace data'));
+    into.append(element('h3', '', 'Current snapshot policy'), policy(plan.declared), element('h3', '', 'Workspace data'));
     if (resource) {
-      panel.append(fields({
+      into.append(fields({
         Directory: code(clean(resource.data)),
         'Resource ID': code(resource.id),
         Usage: usage ? size(usage.bytes) : 'Unknown',
@@ -2174,40 +2189,40 @@
         'Restored from': resource.restored_from || '—'
       }));
     } else {
-      panel.append(dataDirectory(plan));
-      if (!review) panel.append(note('The first start will create a new data directory for this checkout.'));
+      into.append(dataDirectory(plan));
+      if (!review) into.append(note('The first start will create a new data directory for this checkout.'));
     }
     if (retained.length) {
-      panel.append(element('h3', '', 'Retained resources'));
+      into.append(element('h3', '', 'Retained resources'));
       for (const item of retained) {
-        if (item.external) panel.append(note('Unmanaged data may belong to this checkout. Check the original storage and backups before continuing.'));
-        panel.append(fields({ [item.external ? 'Notice' : 'ID']: code(item.id),
+        if (item.external) into.append(note('Unmanaged data may belong to this checkout. Check the original storage and backups before continuing.'));
+        into.append(fields({ [item.external ? 'Notice' : 'ID']: code(item.id),
           Project: code(clean(item.project)), Source: code(clean(item.source)), Data: code(clean(item.data)) }));
       }
     }
     if (!writable) {
-      panel.append(note('Data changes require a stopped environment with known ownership.'));
+      into.append(note('Data changes require a stopped environment with known ownership.'));
     } else if (pending) {
       const generation = resource.setup.generation;
       const resolve = decision => confirmAction(ws, 'Resolve interrupted setup?',
         decision === 'retry' ? 'Allow setup to run again on the next start. Any completed steps may run twice.' :
           'Confirm you inspected this data and setup completed successfully. Skip setup on the next start.',
         decision === 'retry' ? 'Allow retry' : 'Mark completed', 'setup', { digest, generation, decision }, 'Setup decision saved');
-      panel.append(div('warning', icon('issues'), 'Setup was interrupted. Inspect this generation’s logs and data before choosing a recovery action.'),
+      into.append(div('warning', icon('issues'), 'Setup was interrupted. Inspect this generation’s logs and data before choosing a recovery action.'),
         div('actions', button('Allow retry', () => resolve('retry')), button('Mark completed', () => resolve('completed'))));
     } else if (review) {
       const action = resource ? 'Keep workspace data' : 'Use empty data';
       const detail = resource
         ? 'Keep the current workspace directory and its contents. Setup can run on the next start.'
         : 'Reserve new, empty data for this checkout. Setup can run on the next start.';
-      panel.append(note('Check the listed resources and any setup commands that use external data.'),
+      into.append(note('Check the listed resources and any setup commands that use external data.'),
         button(action, () => {
           confirmAction(ws, action + '?', detail, action, 'fresh', { digest, review },
             resource ? 'Retained resources reviewed' : 'Empty data reserved');
           panel.append(dataDirectory(plan));
         }));
     } else {
-      panel.append(button(resource ? 'Save snapshot' : 'Restore snapshot', () => snapshot(ws, plan, !resource)));
+      into.append(button(resource ? 'Save snapshot' : 'Restore snapshot', () => snapshot(ws, plan, !resource)));
     }
     return writable && !pending && !review;
   }
@@ -2228,17 +2243,17 @@
     throw new Error('Unknown command in this plan.');
   }
 
-  function commands(plan) {
+  function commands(plan, into) {
     const names = list => code(list.map(clean).join(', ') || 'None declared');
-    panel.append(fields({
+    into.append(fields({
       'Readiness timeout': noun(plan.readiness_timeout_seconds, 'second') + ' excluding hook time',
       'Named ports': names(plan.ports),
       'Project variables': names(plan.environment_names),
       'Referenced variables': names(plan.environment_references || [])
     }));
     for (const [title, commands] of [['Services', plan.services], ['Hooks', plan.hooks]]) {
-      panel.append(element('h3', '', title));
-      if (!commands.length) panel.append(note('None declared'));
+      into.append(element('h3', '', title));
+      if (!commands.length) into.append(note('None declared'));
       for (const item of commands) {
         const entry = div('plan', element('strong', '', clean(item.name) + ' · ' + commandRole(item, plan)),
           item.role === 'compose' ? element('p', 'muted', 'Private services · ', names(item.compose_services))
@@ -2253,7 +2268,7 @@
           else entry.append(note('Ready when the process starts'));
         }
         if (item.stop) entry.append(note('Stop'), element('pre', 'command', clean(literal(item.stop))));
-        panel.append(entry);
+        into.append(entry);
       }
     }
   }
@@ -2309,12 +2324,8 @@
       ws.checkout_state === 'verified' && !retirementPending(ws) && ws.state !== 'uncertain';
   }
 
-  function newWorktreeButton(ws, options) {
-    return button('New checkout', () => nameWorktree(ws), { variant: 'ghost', glyph: 'plus', ...options });
-  }
-
-  function sourcePicker(sources, choose) {
-    const preferred = sources.find(ws => ws.workspace === expanded) || sources.find(ws => ws.project === project);
+  function sourcePicker(sources, choose, within = project) {
+    const preferred = sources.find(ws => ws.workspace === checkout) || sources.find(ws => ws.project === within);
     const select = element('select');
     const folder = code('');
     const labels = sources.map(ws => {
@@ -2381,7 +2392,7 @@
     const current = openDialog('Checkouts', true);
     const refresh = button('Refresh list', load, { variant: 'ghost', glyph: 'refresh', only: true });
     footer.replaceChildren(refresh, button('Done', closeDialog, { variant: 'ghost' }));
-    if (canRegisterSibling(ws)) footer.append(newWorktreeButton(ws, { variant: 'primary' }));
+    if (canRegisterSibling(ws)) footer.append(button('New checkout', () => nameWorktree(ws), { variant: 'primary', glyph: 'plus' }));
     load();
 
     async function load() {
@@ -2575,19 +2586,24 @@
       { glyph: 'refresh' });
   }
 
+  async function readPlan(ws, retire) {
+    const plan = await api(workspacePath(ws, retire ? 'retirement' : 'plan'));
+    if (plan.workspace !== ws.workspace || plan.revision !== ws.revision || !plan.digest ||
+        plan.source !== ws.path || plan.project !== ws.project || (retire && plan.vcs !== ws.vcs)) {
+      throw new Error('Checkout identity changed. Close this review and refresh.');
+    }
+    return plan;
+  }
+
   async function review(ws, action) {
     const deleting = action === 'delete_worktree';
     const retire = deleting || action === 'retire';
     const title = deleting ? 'Delete the linked folder?' : retirementPending(ws) ? 'Finish retirement' : 'Remove checkout?';
-    const id = openDialog(retire ? title : action === 'up' ? 'Review start' : 'Commands & data', true);
+    const id = openDialog(retire ? title : 'Review start', true);
     panel.append(note('Reading the current plan…'));
     try {
-      const plan = await api(workspacePath(ws, retire ? 'retirement' : 'plan'));
+      const plan = await readPlan(ws, retire);
       if (id !== modal || !state) return;
-      if (plan.workspace !== ws.workspace || plan.revision !== ws.revision || !plan.digest ||
-          plan.source !== ws.path || plan.project !== ws.project || (retire && plan.vcs !== ws.vcs)) {
-        throw new Error('Checkout identity changed. Close this review and refresh.');
-      }
       const { digest } = plan;
       if (retire) {
         if (deleting && !canDeleteFolder(ws, plan)) throw new Error('This folder can no longer be deleted from Parcela.');
@@ -2604,13 +2620,13 @@
         Environment: clean(ws.name), Project: clean(plan.project), Source: code(clean(plan.source))
       }));
       panel.append(div('warning', icon('issues'), `These commands run as ${state.account.login}. Review the checkout and only start code you trust.`));
-      commands(plan);
+      commands(plan, panel);
       if (ws.environment_file) {
         panel.append(element('h3', '', 'Private environment'), code(clean(ws.environment_file)),
           note('Optional. Save a JSON object here with permissions 600. Strings set variables and null removes them. Trusted commands can read every value. Stop and start to apply edits.'));
       }
-      const ready = dataReview(ws, plan);
-      teardownReview(ws, plan, action === 'inspect');
+      const ready = dataReview(ws, plan, panel);
+      teardownReview(ws, plan, panel, false);
       if (plan.compose_file) {
         panel.append(div('warning', icon('issues'),
           'Start this checkout from your terminal. Docker access is privileged. Review ',
@@ -2910,6 +2926,14 @@
       $('#search').focus();
       $('#search').select();
     }
+  });
+  window.addEventListener('popstate', event => {
+    const next = event.state?.step;
+    if (!state || !Number.isInteger(next)) return;
+    remember();
+    if (dialog.open) closeDialog();
+    step = next;
+    show(routes[step] ||= { view: 'projects' });
   });
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   // Pasting another launch link in this tab can be a fragment-only navigation.

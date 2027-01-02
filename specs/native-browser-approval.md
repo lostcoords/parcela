@@ -63,7 +63,7 @@ A failed mutation is never resubmitted after sign-in.
 
 **Sign out** ends the current session and stops automatic sign-in.
 **Open dashboard** resumes access from the approved profile. To remove
-that authority, revoke the device in **Browser access** or use
+that authority, revoke the device in **Settings** or use
 `parcela ui --devices` and `parcela ui --revoke NODE`. An offline
 suspension closes access immediately and needs confirmation after
 reconnection. Clear site data only after revocation when possible.

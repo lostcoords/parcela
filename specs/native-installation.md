@@ -173,7 +173,7 @@ guest for this candidate.
 
 ### Investigate a slow local request
 
-Under **Projects**, expand the checkout, then open the web service’s
+Under **Projects**, open the checkout, then open the web service’s
 **Connection details**. Send a request to its local HTTPS URL and refresh
 the dashboard. If the app has yet to reply, check the number of requests
 waiting for their first byte and the longest current wait.

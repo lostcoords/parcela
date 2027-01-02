@@ -239,7 +239,7 @@ These rules cover developer apps. [GitHub previews](#github-previews) have separ
 1. No project, environment variable or saved preference can publish an app. Sharing requires an explicit action on a healthy run. A new run always starts local.
 2. A grant records workspace, service, run generation, audience, hostname and deadline. Permit one external audience per endpoint. Require withdrawal before switching audiences. A service restart can retain the grant within the same run and deadline. A reboot, stop, policy change removing access or loss of identity ends it.
 3. `unshare` closes the endpoint to remote visitors, cancels live streams and leaves the local app running. It also clears pending requests and approvals for that grant. Stopping an app leaves the installation's device enrolled.
-4. **Browser access** shows code, hostname, project, scope and expiration. Owners can approve, deny or revoke from their local or paired remote dashboard. Compare the code and verify the scope before any decision. Require browser approval for LAN and tailnet apps even when network policy permits the peer. Pairing and CA trust are independent.
+4. **Sharing** shows code, hostname, project, scope and expiration. Owners can approve, deny or revoke from their local or paired remote dashboard. Compare the code and verify the scope before any decision. Require browser approval for LAN and tailnet apps even when network policy permits the peer. Pairing and CA trust are independent.
 5. Keep local sign-in on the account-specific loopback origin. Remote sign-in is available only through the dedicated [headless dashboard](#headless-tower-from-a-mac). Never embed control links in shared apps or GitHub checks.
 
 ### Dashboard and widget
@@ -250,8 +250,8 @@ explicit LAN or Tailscale grants together. Keep inactive reservations
 under their checkout without a link. Search by name, service, address,
 port, path, workspace or run ID. Reveal the matching service even when
 another one is the default. Put visitor approvals and revocation in
-**Browser access**. Show **Pull requests** only for a configured, read-only
-inbox. Keep **Issues** and **Settings** accessible across projects.
+the checkout's **Sharing** tab and list every grant under **Sharing**. Show **Pull requests** only for a configured, read-only
+inbox. List problems from every project first, under **Needs attention**.
 
 Show the exact URL and publication state beside the service. Use
 **Connection details** for ownership, transport, authentication,
@@ -260,7 +260,7 @@ host publication. On a paired browser mark local URLs **Host only**.
 Link only to current, explicitly shared apps the browser can reach
 privately. Never infer second-device verification from publication.
 
-**Settings** shows read-only machine policy and editable personal preferences. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Issues** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
+**Settings** shows read-only machine policy and editable personal preferences. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Needs attention** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
 
 Forward app HTML unchanged in the first native milestone. Add the read-only widget separately once injection, CSP and streaming tests pass. Local views can show service status and an ordinary link to the reserved dashboard, with no ticket, return URL or bearer in the link. Exclude logs, start, stop, approval and environment contents. Shared visitors get no dashboard link. Suppress the widget for review, third-party frames and authenticated control pages. Keep app CSP and unsupported response bodies intact.
 

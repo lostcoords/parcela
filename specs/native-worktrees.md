@@ -54,7 +54,7 @@ In **Projects**, select a project and find a verified checkout. Choose **Browse 
 
 On the local or paired dashboard, choose **Register checkout** for an existing unregistered sibling. Review the physical folder, project path, revision and data location. A fresh one-use confirmation selects that exact checkout. If the repository, checkout or manifest changes, refresh the list and review it again. The dashboard never accepts a destination path from a browser.
 
-Use **New worktree** on the expanded source checkout in **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
+Use **New checkout** in **Projects** or in the Git list to create a detached sibling. Choose a short name and check the proposed destination and local HEAD commit. Parcela checks the committed `parcela.yaml` for the same project before asking for confirmation. Commit the file first. Commands and uncommitted edits from the source stay there. Both actions leave a stopped registration. Review **Commands & data** before starting. If materialization fails, inspect the retained directory before choosing another name.
 
 Choose **New workspace** for jj. The dashboard pins the recorded source revision and checks the committed project file. It pins the current operation ID, then runs `workspace add` at that exact operation. Only the newly reserved sibling receives files. A symbolic head can snapshot the source. jj 0.47 rejects `--ignore-working-copy` on `workspace add` because it must write the new workspace. The source workspace keeps its unrecorded edits. The CLI still uses the current working copy and can record edits. Both dashboards recheck the owner and any paired peer before approving a change.
 
@@ -86,7 +86,7 @@ Most checkouts need only `down`. If the project declares `hooks.teardown`, **Com
 
 A teardown command runs with the owner's authority. It can permanently delete local or external data. Back up anything you need first. If you want to transfer a snapshot, save it before teardown and restore it to a fresh sibling of the same project under this enrollment, before that sibling's first start. A directory reserved as empty already has a data record and cannot receive a restore.
 
-1. Stop the observed run. In the local dashboard, expand the verified checkout under **Projects** and choose **Commands & data**.
+1. Stop the observed run. In the local dashboard, open the verified checkout under **Projects** and choose **Commands & data**.
 2. Choose **Review teardown**. Check the command, checkout, resource ID, data path and private input names. This action needs a matching existing data record. A pending setup, an unreviewed storage decision or a current or recorded Compose binding blocks it. A paired browser cannot approve it.
 3. Choose **Run teardown** only if you intend to end this registration. The supervisor uses one run slot. It allocates no service URLs or ports. Only the final command runs, with the current workspace variables and private inputs. Project variables requiring a service URL or an allocated port cannot resolve here.
 4. Check `parcela -w ID status` and `parcela -w ID logs hooks_teardown`. The agent keeps earlier application logs. If the command fails, is stopped or loses its supervisor, check external data and finish any necessary work manually. A zero exit alone cannot prove that an interrupted command completed.
@@ -124,7 +124,7 @@ If the reply is interrupted, check which files remain. While retirement is pendi
 - The browser sends a one-use approval bound to the checkout, revision and name reservation review. The user service checks the physical folder and files again, commits retirement intent and uses the VCS without force. If any check fails or the VCS cannot confirm removal, inspect the folder before continuing. There is no recursive filesystem fallback.
 
 To distinguish similar checkout labels, paste a workspace or run ID in
-**Projects**. Expand the checkout to see its source type. Open **Technical details**
+**Projects**. Open the checkout to see its source type. Choose **Details**
 for its full path and both IDs.
 
 ## Verification

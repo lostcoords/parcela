@@ -72,7 +72,7 @@ route. The visitor still needs to verify the app.
 
 ## Approve a visitor
 
-1. The owner opens **Browser access** in the signed-in dashboard. Keep
+1. The owner opens **Sharing** in the signed-in dashboard. Keep
    the dashboard login link private. Send the root SHA-256 fingerprint
    separately through a trusted channel. It is also in **Settings** and
    `parcela doctor`.

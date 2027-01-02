@@ -39,7 +39,7 @@ terminal. Use `ssh -t tower parcela ui` for the interactive menu. Press
 or just Enter to leave. A local pipe outside SSH and `--json ui` produce
 a one-use local sign-in link. Keep that link on the server.
 
-In **Browser access**, review the paired node and user before revoking
+In **Settings**, review the paired node and user before revoking
 a device. The signed-in browser may revoke itself. From the account CLI,
 `parcela ui --devices` lists approvals, channel status and the latest 64
 decisions. `parcela ui --revoke NODE` suspends access when the private
@@ -86,7 +86,7 @@ a fresh share after the repair. Clients still need their own working DNS.
 
 For an active operator domain, `shares[].certificate` reports the current
 chain's state and expiry. A failed reload shows `renewal_pending` in
-`parcela --json status` and a warning in **Issues**. The previous valid
+`parcela --json status` and a warning under **Needs attention**. The previous valid
 chain stays in use. Replace the certificate and key before expiry. The
 edge checks for a replacement every 30 seconds. A successful reload clears
 the warning without changing the grant or closing streams. Expiry closes
@@ -105,7 +105,7 @@ Repeating a share keeps its original grant. Visitor approvals remain
 time-limited. LAN sharing keeps its existing one-hour limit.
 
 Wait for `shares[].state` to reach `published`. Send the exact URL
-privately. In **Browser access**, compare the visitor code and identity
+privately. In **Sharing**, compare the visitor code and identity
 before approving access. A paired control device still needs app approval.
 Paired dashboards label local URLs **Host only**. A `.localhost` link
 would address the browser's own computer. Use **Manage access** and
@@ -115,7 +115,7 @@ separate tab. This does not enroll a visitor or send a sign-in token.
 Each visitor can be revoked separately. An operator policy, a domain name
 or a network login alone cannot authorize the browser.
 
-If a network cannot publish an address or confirm withdrawal, **Issues**
+If a network cannot publish an address or confirm withdrawal, **Needs attention**
 shows the service, the network and a suggested action. Choose **Manage
 access** to inspect that grant. A sharing issue can appear while the
 local app is ready. A new request marked `announcing` or `verifying` still
