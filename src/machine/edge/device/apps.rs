@@ -1,8 +1,10 @@
 //! A private share holds the same local publication throughout verification,
 //! TLS admission and withdrawal. No share is reconstructed on device restart.
 mod domain;
+mod zone;
 pub(in crate::machine::edge) use domain::Domain;
 
+use super::super::store::Name;
 use super::{Machine, Naming, Online, Service, refresh, roots};
 use crate::ingress::{
     Claim, Registry,
@@ -356,7 +358,7 @@ impl Worker {
                 let provider = rustls::crypto::aws_lc_rs::default_provider();
                 slot.load_operator(zone, &roots, &provider).await?;
                 if let Some(short) = &self.admission.short {
-                    short.slot.load_operator(zone, &roots, &provider).await?;
+                    let _ = short.slot.load_operator(zone, &roots, &provider).await;
                 }
                 Ok(())
             }
@@ -368,8 +370,10 @@ impl Worker {
         if let Some(domain) = &self.admission.domain {
             domain.refresh().await?;
         }
+        // DNS or a certificate may cover only the full name. Then the app
+        // opens at that address and has no short one.
         if let Some(short) = &self.admission.short {
-            short.domain.refresh().await?;
+            let _ = short.domain.refresh().await;
         }
         self.certificate()
             .await
@@ -397,18 +401,13 @@ impl Worker {
         if let Some(short) = &self.admission.short {
             let domain = short.domain.clone();
             let slot = short.slot.clone();
-            let redirect = self.admission.listener.short_redirect(
+            if let Ok(redirect) = self.admission.listener.short_redirect(
                 &short.hostname,
                 &self.admission.app,
                 &claim,
                 Arc::new(move || domain.current() && slot.current().is_some()),
-            );
-            match redirect {
-                Ok(redirect) => assert!(short.claim.set(redirect).is_ok()),
-                Err(error) => {
-                    self.admission.listener.release(&claim);
-                    return Err(error);
-                }
+            ) {
+                assert!(short.claim.set(redirect).is_ok());
             }
         }
         self.admission
@@ -561,12 +560,13 @@ impl Service {
         &self,
         machine: &Machine,
         grant: Grant,
-        binding: Uuid,
-        hostname: String,
+        host: Name,
+        own_short: Option<String>,
         registry: &Registry,
         local: &Claim,
     ) -> Result<oneshot::Receiver<Result<Prepared>>> {
         let owner = grant.owner;
+        let Name { binding, hostname } = host;
         let assignment = Assignment::for_app(machine, owner, &hostname)?;
         self.require_idle(binding)?;
         let app = App::pin(registry, local, owner, binding)?;
@@ -585,22 +585,15 @@ impl Service {
             .policy
             .zones
             .get(&owner)
-            .and_then(|zone| zone.short_name(&hostname));
-        let short = match short {
-            Some(hostname) => match online.certs.reserve(&hostname, binding) {
-                Ok(short_slot) => Some(ShortName {
+            .and_then(|zone| zone.short_name(&hostname, own_short.as_deref()))
+            .and_then(|hostname| {
+                Some(ShortName {
+                    slot: online.certs.reserve(&hostname, binding).ok()?,
                     domain: Arc::new(Domain::new(owner, &hostname, &online.policy.device.ips)),
                     hostname,
-                    slot: short_slot,
                     claim: OnceLock::new(),
-                }),
-                Err(error) => {
-                    online.certs.remove(&slot);
-                    return Err(error);
-                }
-            },
-            None => None,
-        };
+                })
+            });
         let domain = matches!(assignment, Assignment::Domain(_))
             .then(|| Arc::new(Domain::new(owner, &hostname, &online.policy.device.ips)));
         let worker = Worker {

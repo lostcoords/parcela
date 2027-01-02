@@ -375,6 +375,16 @@ pub(crate) fn plan(
             env.insert("PARCELA_CANDIDATE_ORIGINS".into(), origins.join(","));
             env.insert("PARCELA_CANDIDATE_HOSTS".into(), hosts.join(","));
             if let Some(endpoint) = public {
+                let hosts: Vec<_> = std::iter::once(endpoint.hostname.as_str())
+                    .chain(hosts)
+                    .collect();
+                let hosts = hosts.join(",");
+                // Development servers refuse hosts they don't know. Tools with
+                // a variable for it need no code. A project can replace these.
+                for tool in ALLOWED_HOSTS {
+                    env.insert((*tool).into(), hosts.clone());
+                }
+                env.insert("PARCELA_HOSTS".into(), hosts);
                 env.insert("PORT".into(), endpoint.backend_port.to_string());
             }
             let local = manifest
@@ -395,6 +405,12 @@ pub(crate) fn plan(
     }
     Ok(nodes)
 }
+
+/// Names documented by Rails and Vite. Everything else can read `PARCELA_HOSTS`.
+const ALLOWED_HOSTS: &[&str] = &[
+    "RAILS_DEVELOPMENT_HOSTS",
+    "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS",
+];
 
 fn candidate_host(origin: &str) -> Result<&str> {
     let authority = origin

@@ -56,7 +56,7 @@ impl Registry {
     }
 }
 
-fn origin(name: &str, port: u16) -> String {
+pub(super) fn origin(name: &str, port: u16) -> String {
     if port == 443 {
         format!("https://{name}")
     } else {

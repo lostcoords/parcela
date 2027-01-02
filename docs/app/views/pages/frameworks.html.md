@@ -51,7 +51,7 @@ Choose your runtime before the first `parcela up` in this checkout. If a version
 
 ## Accept the right origin
 
-The browser opens `https://…localhost:1443`. Your server listens for plain HTTP on loopback. Accept the assigned `PARCELA_HOSTNAME` in host validation and use `PARCELA_URL` for generated links. Trust forwarded headers only from the proxy path you control.
+The browser opens `https://…localhost:1443`. Your server listens for plain HTTP on loopback. Rails and Vite accept the assigned hostnames [by themselves](/docs/configuration#allowed-hosts). Elsewhere, accept the ones in `PARCELA_HOSTS` and use `PARCELA_URL` for generated links. Trust forwarded headers only from the proxy path you control.
 
 Choose a readiness path that returns a 2xx status before sign-in. A redirect to a login form won't pass the check.
 

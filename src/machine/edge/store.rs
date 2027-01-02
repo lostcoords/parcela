@@ -12,7 +12,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -400,6 +400,26 @@ impl Store {
         Ok(all)
     }
 
+    /// Local short names by binding. Loopback has one namespace for everybody.
+    pub fn short_names(&self) -> Result<HashMap<Uuid, String>> {
+        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_installation(&conn, self.installation)?;
+        Ok(short_names(&conn, None)?
+            .into_iter()
+            .map(|(stem, name)| (name.binding, format!("{stem}.localhost")))
+            .collect())
+    }
+
+    /// A private domain belongs to one account, so only its own apps compete.
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub fn short_name(&self, owner: Uuid, binding: Uuid) -> Result<Option<String>> {
+        let conn = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_installation(&conn, self.installation)?;
+        Ok(short_names(&conn, Some(owner))?
+            .into_iter()
+            .find_map(|(stem, name)| (name.binding == binding).then_some(stem)))
+    }
+
     pub fn dashboard(&self, owner: &Account) -> Result<Name> {
         self.change(|tx| reserve(tx, owner, Uuid::nil(), "", "parcela", suffix))
     }
@@ -630,7 +650,16 @@ pub fn authorized(policy: &Machine, name: &str, binding: Uuid) -> Result<bool> {
     if name == crate::ingress::shortcut::HOST {
         return Ok(binding == policy.id);
     }
-    let Some(owner) = assignment(&database(), policy, name, binding)? else {
+    let path = database();
+    // A short name inherits its authority from the full one. The edge can't
+    // choose it, because the account endorsed the address that contains it.
+    let full = shortened(
+        &connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+        name,
+        binding,
+    )?;
+    let name = full.as_deref().unwrap_or(name);
+    let Some(owner) = assignment(&path, policy, name, binding)? else {
         return Ok(false);
     };
     owner.home()?;
@@ -680,6 +709,43 @@ fn assignment<'a>(
         return Ok(None);
     }
     Ok(Some(owner))
+}
+
+/// `shop-abcdefghij.localhost` has the short name `shop`. The oldest live
+/// reservation keeps it. Nothing is stored, so the edge and the issuer derive
+/// the same answer. `parcela` always means the dashboard.
+fn short_names(conn: &Connection, only: Option<Uuid>) -> Result<HashMap<String, Name>> {
+    let mut query = conn.prepare(
+        "SELECT account,binding,hostname FROM names WHERE retired=0 AND service!='' ORDER BY rowid",
+    )?;
+    let mut rows = query.query([])?;
+    let mut found = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let owner = row.get::<_, String>(0)?.parse::<Uuid>()?;
+        let hostname: String = row.get(2)?;
+        let Some((stem, _)) = hostname
+            .strip_suffix(".localhost")
+            .and_then(|label| label.rsplit_once('-'))
+        else {
+            continue;
+        };
+        if stem != "parcela" && only.is_none_or(|id| id == owner) {
+            let binding = row.get::<_, String>(1)?.parse()?;
+            let stem = stem.to_owned();
+            found.entry(stem).or_insert(Name { binding, hostname });
+        }
+    }
+    Ok(found)
+}
+
+fn shortened(conn: &Connection, name: &str, binding: Uuid) -> Result<Option<String>> {
+    let Some(stem) = name.strip_suffix(".localhost") else {
+        return Ok(None);
+    };
+    Ok(short_names(conn, None)?
+        .remove(stem)
+        .filter(|full| full.binding == binding)
+        .map(|full| full.hostname))
 }
 
 pub fn valid_assignment(account: Uuid, binding: Uuid, name: &str, dashboard: bool) -> bool {

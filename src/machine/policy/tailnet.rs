@@ -33,15 +33,34 @@ pub struct Zone {
     pub aliases: BTreeMap<String, String>,
 }
 
+/// The label in every zone that leads to its owner's dashboard.
+const DASHBOARD: &str = "parcela";
+
 impl Zone {
-    pub(in crate::machine) fn short_name(&self, hostname: &str) -> Option<String> {
+    /// An administrator's alias comes first. Otherwise use the app's own short
+    /// name, unless it already means something else in this zone.
+    pub(in crate::machine) fn short_name(
+        &self,
+        hostname: &str,
+        own: Option<&str>,
+    ) -> Option<String> {
         let (label, zone) = hostname.split_once('.')?;
         if zone != self.suffix {
             return None;
         }
         self.aliases
             .get(label)
+            .map(String::as_str)
+            .or_else(|| {
+                own.filter(|name| {
+                    *name != DASHBOARD && !self.aliases.values().any(|alias| alias == name)
+                })
+            })
             .map(|alias| format!("{alias}.{zone}"))
+    }
+
+    pub(in crate::machine) fn dashboard_name(&self) -> String {
+        format!("{DASHBOARD}.{}", self.suffix)
     }
 
     /// Operator-provided material dedicated to this zone. The edge owns
@@ -88,6 +107,7 @@ impl Zone {
                     && canonical.len().max(alias.len()) + 1 + zone.len() <= 253
                     && reserved(canonical)
                     && !reserved(alias)
+                    && alias != DASHBOARD
                     && short.insert(alias)
             }),
             "invalid or conflicting tailnet short name"
@@ -331,4 +351,27 @@ impl Tailnet {
         }
         !self.apps.is_empty() || !self.dashboard.is_empty()
     }
+}
+
+#[test]
+fn a_zone_prefers_the_administrators_alias_and_reserves_the_dashboard() {
+    let zone = Zone {
+        suffix: "dev.example".into(),
+        certificate: Default::default(),
+        key: Default::default(),
+        aliases: BTreeMap::from([("shop-abcdefghij".into(), "store".into())]),
+    };
+    let short = |label: &str, own| zone.short_name(&format!("{label}.dev.example"), own);
+    let named = |label: &str| Some(format!("{label}.dev.example"));
+    assert_eq!(short("shop-abcdefghij", Some("shop")), named("store"));
+    assert_eq!(short("blog-abcdefghij", Some("blog")), named("blog"));
+    assert_eq!(short("blog-abcdefghij", None), None);
+    for taken in ["store", "parcela"] {
+        assert_eq!(short("blog-abcdefghij", Some(taken)), None);
+    }
+    assert_eq!(
+        zone.short_name("blog-abcdefghij.other.example", Some("blog")),
+        None
+    );
+    assert_eq!(Some(zone.dashboard_name()), named("parcela"));
 }

@@ -120,6 +120,8 @@ impl Agent {
                 for (name, _) in allocation.endpoints.values() {
                     self.reserve(name)?;
                 }
+                // A short name is a convenience. It can't stop a launch.
+                let _ = self.edge.shorten().await;
                 self.runs.insert(allocation.run, allocation.clone());
                 Ok(Applied::Allocation(allocation))
             }
@@ -154,6 +156,7 @@ impl Agent {
                 for binding in bindings {
                     self.edge.directory.remove(binding);
                 }
+                let _ = self.edge.shorten().await;
                 Ok(Applied::Retirement(review))
             }
             Action::Pulse { dashboard, runs } => {

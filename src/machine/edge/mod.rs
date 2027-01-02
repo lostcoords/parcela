@@ -138,7 +138,17 @@ impl Edge {
                 *current = Arc::new(next);
             });
             self.directory.refresh();
+            self.shorten().await?;
         }
+    }
+
+    async fn shorten(self: &Arc<Self>) -> Result<()> {
+        let edge = self.clone();
+        spawn_blocking(move || {
+            let machine = edge.policy.borrow().clone();
+            edge.directory.shorten(&edge.store, &machine)
+        })
+        .await?
     }
 
     async fn serve(self: Arc<Self>, socket: UnixListener) -> Result<()> {
@@ -218,6 +228,7 @@ pub async fn run() -> Result<()> {
             false,
         )?;
     }
+    directory.shorten(&store, &machine)?;
     let edge = Arc::new(Edge {
         epoch: Uuid::new_v4(),
         revision: AtomicU64::new(1),

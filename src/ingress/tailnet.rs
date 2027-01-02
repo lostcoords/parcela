@@ -9,7 +9,8 @@ pub(crate) use reviews::TestOperator;
 pub use reviews::{Coverage, CoverageLease, Reviewer, Reviews};
 
 use super::{
-    Binding, Claim, Edge, Entry, Names, Reservation, ServerLifetime, Source, issuer, policy,
+    Binding, Claim, Edge, Entry, Names, Reservation, ServerLifetime, Source, issuer,
+    lease::Redirect, policy,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -548,8 +549,47 @@ impl Listener {
             canonical.id == app.binding && canonical.account == app.account,
             "wrong alias target"
         );
-        let redirect = super::lease::AppRedirect::new(canonical, ready);
+        let destination = canonical.reservation.clone();
+        let redirect = Redirect::new(&canonical.name, None, move || {
+            ready()
+                && destination
+                    .upgrade()
+                    .and_then(|slot| slot.current())
+                    .is_some_and(|route| route.grants.is_some())
+        });
         self.reserve_alias(name, app, None, Some(redirect))
+    }
+
+    /// Sends a browser from the owner's zone to the paired dashboard. It is
+    /// no sign-in. The dashboard still checks the device and its pairing.
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    pub(crate) fn dashboard_redirect(
+        &self,
+        name: &str,
+        owner: Uuid,
+        ready: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<Claim> {
+        let mut target = self.target(name, owner, None)?;
+        let mut names = self.edge.routes.names.write().expect("private routes");
+        ensure!(!names.taken(name), "name_conflict");
+        target.generation = self.generation.fetch_add(1, Ordering::Release) + 1;
+        target.redirect = Some(Redirect::new(&self.device.fqdn, Some("/#dashboard"), ready));
+        let id = Uuid::new_v4();
+        let entry = Arc::new(Entry::new(
+            Binding::Tailnet(target),
+            id,
+            owner,
+            Arc::new(super::Limits::new(4)),
+        ));
+        let claim = Claim {
+            name: name.into(),
+            account: owner,
+            id,
+            purpose: None,
+            reservation: Arc::downgrade(&entry.reservation),
+        };
+        names.entries.insert(name.into(), entry);
+        Ok(claim)
     }
 
     fn reserve_alias(
@@ -557,7 +597,7 @@ impl Listener {
         name: &str,
         app: &App,
         service: Option<Service>,
-        redirect: Option<super::lease::AppRedirect>,
+        redirect: Option<Redirect>,
     ) -> Result<Claim> {
         let mut target = self.target(name, app.account, service)?;
         ensure!(app.live(), "binding_changed");
@@ -605,7 +645,7 @@ pub(super) struct Target {
     destination: Destination,
     original: Option<Box<super::lease::Route>>,
     generation: u64,
-    pub(super) redirect: Option<super::lease::AppRedirect>,
+    pub(super) redirect: Option<Redirect>,
 }
 
 impl Target {
@@ -727,9 +767,9 @@ mod tests {
         let alias =
             listener.short_redirect("store.dev.example", &app, &canonical, Arc::new(|| true))?;
         let entry = listener.edge.routes.entry("store.dev.example").unwrap();
-        let redirect = entry.reservation.app_redirect.as_ref().unwrap();
+        let redirect = entry.reservation.redirect.as_ref().unwrap();
         let path = "/a?q=1".parse()?;
-        assert!(redirect.location(&path).is_none());
+        assert!(redirect.location(&path, 443).is_none());
         assert!(
             alias
                 .bind(publication, backend.clone(), Access::Paired)
@@ -737,15 +777,46 @@ mod tests {
         );
         let lease = canonical.bind(publication, backend.clone(), Access::Paired)?;
         assert_eq!(
-            redirect.location(&path).unwrap(),
+            redirect.location(&path, 443).unwrap(),
             "https://store-abcdefghij.dev.example/a?q=1"
         );
         drop(lease);
         listener.release(&canonical);
-        assert!(redirect.location(&path).is_none());
+        assert!(redirect.location(&path, 443).is_none());
         let replacement = listener.alias("store-abcdefghij.dev.example", &app, None)?;
         let _replacement = replacement.bind(publication, backend, Access::Paired)?;
-        assert!(redirect.location(&path).is_none());
+        assert!(redirect.location(&path, 443).is_none());
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    #[test]
+    fn the_zone_entrance_only_leads_to_this_devices_dashboard() -> Result<()> {
+        use std::sync::atomic::AtomicBool;
+        let owner = Uuid::new_v4();
+        let zones = HashMap::from([(owner, "dev.example".into())]);
+        let listener = listener(Naming::Domains(zones))?;
+        let ready = Arc::new(AtomicBool::new(true));
+        let live = ready.clone();
+        let open = |name: &str, owner| {
+            let live = live.clone();
+            listener.dashboard_redirect(name, owner, move || live.load(Ordering::Relaxed))
+        };
+        assert!(open("parcela.dev.example", Uuid::new_v4()).is_err());
+        assert!(open("parcela.other.example", owner).is_err());
+        let claim = open("parcela.dev.example", owner)?;
+        assert!(open("parcela.dev.example", owner).is_err());
+        let entry = listener.edge.routes.entry("parcela.dev.example").unwrap();
+        let redirect = entry.reservation.redirect.as_ref().unwrap();
+        let path = "/take?me=elsewhere".parse()?;
+        assert_eq!(
+            redirect.location(&path, 443).unwrap(),
+            format!("https://{DEVICE}/#dashboard")
+        );
+        ready.store(false, Ordering::Relaxed);
+        assert!(redirect.location(&path, 443).is_none());
+        listener.release(&claim);
+        open("parcela.dev.example", owner)?;
         Ok(())
     }
 

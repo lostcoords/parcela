@@ -47,7 +47,7 @@ shop  ● Ready
   web      ● Running  https://shop-k4h7nv2q5z.localhost:1443
 ```
 
-When your shell prompt reappears, you can close the terminal. The app keeps running in the background. Use the address from your own output, since the part after the name is different for every checkout.
+When your shell prompt reappears, you can close the terminal. The app keeps running in the background. Use the address from your own output, since the part after the name is different for every checkout. The short form, `https://shop.localhost:1443`, leads to the same address.
 
 If the start fails, run `parcela logs` to see what the service printed.
 

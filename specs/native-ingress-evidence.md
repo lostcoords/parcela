@@ -39,7 +39,9 @@ changes to another installation or a public release.
   installation. Tower then answered on 443 and 1443. The VM policy now turns
   on both ports. A private domain serves one app on the real tailnet. From
   the paired Mac, `curl` followed the short name to the app and loaded its
-  page and stylesheet without an approval. No browser check was recorded,
+  page and stylesheet without an approval. The zone's dashboard name
+  redirected to the device and answered 200. Rails accepted the shared host
+  from Parcela's own variable. No browser check was recorded,
   and no other person's device has asked for access.
 - **N8, fixture only.** `tests/fixtures/hmr/check-dashboard.mjs` covers the
   actions that no longer ask for confirmation.

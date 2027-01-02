@@ -782,3 +782,46 @@ fn retired_service_names_follow_only_the_approved_binding_even_after_policy_remo
     );
     Ok(())
 }
+
+#[test]
+fn the_oldest_live_app_keeps_a_short_name_and_it_moves_on_retirement() -> Result<()> {
+    let (_root, m, store, _) = fixture();
+    let (alice, bob) = (&m.accounts[0], &m.accounts[1]);
+    let again = |label: &str| Plan {
+        workspace: Uuid::new_v4(),
+        run: Uuid::new_v4(),
+        services: BTreeMap::from([("web".into(), label.into())]),
+        ports: Vec::new(),
+    };
+    let first = again("shop");
+    let host = |owner, plan: &Plan| -> Result<Name> {
+        Ok(store.prepare(&m, owner, plan)?.endpoints["web"].0.clone())
+    };
+    store.dashboard(alice)?;
+    let original = host(alice, &first)?;
+    let foreign = host(bob, &again("shop"))?;
+    host(bob, &again("parcela"))?;
+    let conn = connect(&store.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let full = |name: &Name| shortened(&conn, "shop.localhost", name.binding);
+    assert_eq!(full(&original)?, Some(original.hostname.clone()));
+    assert_eq!(full(&foreign)?, None);
+    assert_eq!(
+        store.short_names()?,
+        HashMap::from([(original.binding, "shop.localhost".into())])
+    );
+    for name in [&original.hostname[..], "shop.local", "parcela.localhost"] {
+        assert_eq!(shortened(&conn, name, original.binding)?, None);
+    }
+    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+    {
+        let own = |owner: &Account, name: &Name| store.short_name(owner.id, name.binding);
+        assert_eq!(own(bob, &foreign)?.as_deref(), Some("shop"));
+        assert_eq!(own(alice, &foreign)?, None);
+    }
+    store.finish(alice.id, first.run)?;
+    let review = store.retirement(&m, alice.id, first.workspace)?;
+    store.retire(&m, alice.id, first.workspace, &review.digest)?;
+    assert_eq!(full(&original)?, None);
+    assert_eq!(full(&foreign)?, Some(foreign.hostname.clone()));
+    Ok(())
+}

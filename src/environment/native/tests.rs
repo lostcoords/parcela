@@ -407,6 +407,15 @@ services:
         "api-a.dev.example,api-a.local"
     );
     assert!(env("web")["PARCELA_CANDIDATE_HOSTS"].is_empty());
+    let api = format!(
+        "{},api-a.dev.example,api-a.local",
+        env("api")["PARCELA_HOSTNAME"]
+    );
+    for key in ["PARCELA_HOSTS", "RAILS_DEVELOPMENT_HOSTS"] {
+        assert_eq!(env("api")[key], api);
+        assert_eq!(env("web")[key], env("web")["PARCELA_HOSTNAME"]);
+        assert!(!env("jobs").contains_key(key));
+    }
     assert_eq!(env("jobs")["PARCELA_URL"], env("web")["PARCELA_URL"]);
     assert!(!env("jobs").contains_key("PORT"));
     let other = Fixture::new(APP);

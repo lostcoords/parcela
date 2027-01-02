@@ -206,15 +206,14 @@ pub(super) async fn handle(
         };
         return shortcut.handle(req, conn.port).await;
     }
-    #[cfg(feature = "private-ingress")]
-    if let Some(redirect) = &conn.reservation.app_redirect {
+    if let Some(redirect) = &conn.reservation.redirect {
         if !matches!(*req.method(), Method::GET | Method::HEAD) {
             return empty(StatusCode::METHOD_NOT_ALLOWED);
         }
         let Some(_permit) = conn.streams.take() else {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         };
-        let Some(location) = redirect.location(req.uri()) else {
+        let Some(location) = redirect.location(req.uri(), conn.port) else {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         };
         let mut reply = empty(StatusCode::TEMPORARY_REDIRECT);

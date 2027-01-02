@@ -4,14 +4,17 @@ mod drains;
 mod sharing;
 use super::{
     protocol::Open,
-    store::{Name, valid_assignment},
+    store::{Name, Store, valid_assignment},
 };
 use crate::{
     ingress::{
         Access, Backend, Channel, Claim, LocalRequest, Opening, Registry,
         issuer::{Certificates, Client, Slot},
     },
-    machine::{ipc, policy::Account},
+    machine::{
+        ipc,
+        policy::{Account, Machine},
+    },
 };
 use anyhow::{Context, Result, ensure};
 use rustls::crypto::CryptoProvider;
@@ -45,6 +48,7 @@ struct Names {
 
 pub struct Directory {
     names: Mutex<Names>,
+    short: Mutex<HashMap<Uuid, Entry>>,
     registry: Registry,
     tls: Arc<Certificates>,
     provider: Arc<CryptoProvider>,
@@ -62,6 +66,7 @@ impl Directory {
     ) -> Self {
         Self {
             names: Mutex::default(),
+            short: Mutex::default(),
             registry,
             tls,
             provider,
@@ -111,6 +116,53 @@ impl Directory {
         names.entries.insert(name.binding, entry.clone());
         names.order.push_back(name.binding);
         Ok(entry)
+    }
+
+    /// Match the short names to the live reservations. The query runs under the
+    /// lock, so an older answer can't replace a newer one. A name that can't be
+    /// reserved stays absent and its full address keeps working.
+    pub fn shorten(&self, store: &Store, machine: &Machine) -> Result<()> {
+        let mut short = self.short.lock().expect("short names");
+        let wanted = store.short_names()?;
+        short.retain(|id, entry| {
+            let keep = wanted.contains_key(id) && self.get(entry.owner, *id).is_ok();
+            if !keep {
+                self.registry.forget_durable(&entry.claim);
+                self.tls.remove(&entry.slot);
+            }
+            keep
+        });
+        for (id, host) in wanted {
+            let full = self.names.lock().expect("names").entries.get(&id).cloned();
+            let Some((full, owner)) = full.and_then(|full| {
+                let owner = machine.accounts.iter().find(|a| a.id == full.owner)?;
+                Some((full, owner))
+            }) else {
+                continue;
+            };
+            if short.contains_key(&id) {
+                continue;
+            }
+            let Ok(slot) = self.tls.reserve(&host, id) else {
+                continue;
+            };
+            match self.registry.short(&host, &full.claim, owner.streams) {
+                Ok(claim) => {
+                    short.insert(
+                        id,
+                        Entry {
+                            claim,
+                            slot,
+                            owner: owner.id,
+                        },
+                    );
+                }
+                Err(_) => {
+                    self.tls.remove(&slot);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn remove(&self, id: Uuid) {
@@ -166,17 +218,18 @@ impl Directory {
     pub async fn maintain(self: Arc<Self>, shortcut: Slot) -> Result<()> {
         let mut tick = interval(Duration::from_millis(125));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut retries = HashMap::<Uuid, Instant>::new();
-        let mut inflight = HashMap::<Uuid, Uuid>::new();
+        // A full and a short name share their binding. Track them separately.
+        let mut retries = HashMap::<(Uuid, bool), Instant>::new();
+        let mut inflight = HashMap::<(Uuid, bool), Uuid>::new();
         let mut tasks = JoinSet::new();
         loop {
             tick.tick().await;
             while let Some(outcome) = tasks.try_join_next() {
-                let (id, success): (Uuid, bool) = outcome?;
+                let (id, success): ((Uuid, bool), bool) = outcome?;
                 inflight.remove(&id);
                 if !success {
                     retries.insert(id, Instant::now() + Duration::from_secs(3));
-                } else {
+                } else if let (id, false) = id {
                     let mut names = self.names.lock().expect("names");
                     names.urgent.remove(&id);
                     names.refresh.remove(&id);
@@ -194,8 +247,8 @@ impl Directory {
                     }
                 }
                 // Round-robin across owners even after a flood of cold names.
-                let mut select = |slot: &Slot, owner: Uuid, force: bool| {
-                    let id = slot.binding();
+                let mut select = |slot: &Slot, owner: Uuid, short: bool, force: bool| {
+                    let id = (slot.binding(), short);
                     if next.len() >= 3
                         || inflight.len() >= 12
                         || inflight.contains_key(&id)
@@ -206,12 +259,12 @@ impl Directory {
                         return;
                     }
                     inflight.insert(id, owner);
-                    next.push(slot.clone());
+                    next.push((slot.clone(), short));
                 };
-                select(&shortcut, Uuid::nil(), false);
+                select(&shortcut, Uuid::nil(), false, false);
                 for id in &names.urgent {
                     if let Some(entry) = names.entries.get(id) {
-                        select(&entry.slot, entry.owner, names.refresh.contains(id));
+                        select(&entry.slot, entry.owner, false, names.refresh.contains(id));
                     }
                 }
                 for _ in 0..names.order.len().min(256) {
@@ -219,16 +272,20 @@ impl Directory {
                         break;
                     };
                     if let Some(entry) = names.entries.get(&id) {
-                        select(&entry.slot, entry.owner, names.refresh.contains(&id));
+                        select(&entry.slot, entry.owner, false, names.refresh.contains(&id));
                         names.order.push_back(id);
                     }
                 }
+                drop(names);
+                for entry in self.short.lock().expect("short names").values() {
+                    select(&entry.slot, entry.owner, true, false);
+                }
             }
-            for slot in next {
+            for (slot, short) in next {
                 let task = self.clone();
                 tasks.spawn(async move {
                     let success = slot.renew(&task.issuer, &task.provider).await.is_ok();
-                    (slot.binding(), success)
+                    ((slot.binding(), short), success)
                 });
             }
         }

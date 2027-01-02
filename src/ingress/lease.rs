@@ -25,48 +25,50 @@ pub struct Publication {
 
 pub(super) struct Reservation {
     pub shortcut: Option<Arc<super::shortcut::Shortcut>>,
-    #[cfg(feature = "private-ingress")]
-    pub app_redirect: Option<AppRedirect>,
+    pub redirect: Option<Redirect>,
     account: Uuid,
     listener: watch::Receiver<()>,
     slot: Mutex<Option<Route>>,
     source_run: Option<u64>,
 }
 
-#[cfg(feature = "private-ingress")]
+/// A short name only sends a browser to the address that owns the sign-in and
+/// cookies. It never carries an application.
 #[derive(Clone)]
-pub(super) struct AppRedirect {
+pub(super) struct Redirect {
     name: String,
-    destination: std::sync::Weak<Reservation>,
+    /// Replaces the requested path, query and fragment.
+    landing: Option<&'static str>,
     ready: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
-#[cfg(feature = "private-ingress")]
-impl AppRedirect {
-    #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
-    pub(super) fn new(claim: &super::Claim, ready: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+impl Redirect {
+    pub(super) fn new(
+        name: &str,
+        landing: Option<&'static str>,
+        ready: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            name: claim.name.clone(),
-            destination: claim.reservation.clone(),
-            ready,
+            name: name.into(),
+            landing,
+            ready: Arc::new(ready),
         }
     }
 
-    pub fn location(&self, uri: &hyper::Uri) -> Option<hyper::header::HeaderValue> {
+    pub fn location(&self, uri: &hyper::Uri, port: u16) -> Option<hyper::header::HeaderValue> {
         if !self.live() {
             return None;
         }
-        let path = uri.path_and_query().map_or("/", |value| value.as_str());
-        format!("https://{}{path}", self.name).parse().ok()
+        let path = self
+            .landing
+            .unwrap_or_else(|| uri.path_and_query().map_or("/", |value| value.as_str()));
+        format!("{}{path}", super::shortcut::origin(&self.name, port))
+            .parse()
+            .ok()
     }
 
     pub(super) fn live(&self) -> bool {
         (self.ready)()
-            && self
-                .destination
-                .upgrade()
-                .and_then(|slot| slot.current())
-                .is_some_and(|route| route.grants.is_some())
     }
 }
 
@@ -156,8 +158,9 @@ impl Reservation {
                 Binding::Shortcut(shortcut) => Some(shortcut.clone()),
                 _ => None,
             },
-            #[cfg(feature = "private-ingress")]
-            app_redirect: match binding {
+            redirect: match binding {
+                Binding::Short(redirect) => Some(redirect.clone()),
+                #[cfg(feature = "private-ingress")]
                 Binding::Tailnet(target) => target.redirect.clone(),
                 _ => None,
             },
@@ -199,8 +202,7 @@ impl Reservation {
             "listener stopped"
         );
         ensure!(account == self.account, "wrong account for this name");
-        #[cfg(feature = "private-ingress")]
-        ensure!(self.app_redirect.is_none(), "redirect-only name");
+        ensure!(self.redirect.is_none(), "redirect-only name");
         ensure!(
             publication.run > 0 && publication.revision > 0,
             "invalid publication"
@@ -573,4 +575,17 @@ mod tests {
         slot.current().unwrap().revoked().await;
         assert_eq!(Instant::now() - before, TTL);
     }
+}
+
+#[test]
+fn a_local_short_name_keeps_the_path_and_arrival_port() -> Result<()> {
+    let redirect = Redirect::new("shop-abcdefghij.localhost", None, || true);
+    let uri = "/cart?item=1".parse()?;
+    for (port, origin) in [(443, ""), (1443, ":1443")] {
+        assert_eq!(
+            redirect.location(&uri, port).unwrap(),
+            format!("https://shop-abcdefghij.localhost{origin}/cart?item=1")
+        );
+    }
+    Ok(())
 }

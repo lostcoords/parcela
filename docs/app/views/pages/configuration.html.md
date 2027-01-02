@@ -82,10 +82,21 @@ Use `$NAME` in shell commands and `${NAME}` in YAML `env` values. If a reference
 | `PARCELA_ENVIRONMENT_ID` | The workspace ID, stable across runs. |
 | `PARCELA_ENVIRONMENT_NAME` | A readable name. It can match another checkout's name. |
 | `PARCELA_ROLE` | The workspace role, such as `preview`. |
+| `PARCELA_HOSTS` | Comma-separated hostnames this HTTP service can be opened at, shared ones included. |
 | `PARCELA_CANDIDATE_HOSTS` | Comma-separated hostnames that a future share might use. |
 | `PARCELA_CANDIDATE_ORIGINS` | The corresponding origins. A candidate doesn't mean a share is active. |
 
 Parcela sets `HOST`, `PORT`, `COMPOSE_PROJECT_NAME` and every name that starts with `PARCELA_`. You can't define them under `env`.
+
+### Allowed hosts
+
+Many development servers refuse a hostname they don't know. Parcela also puts the `PARCELA_HOSTS` list in `RAILS_DEVELOPMENT_HOSTS` and `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`, so Rails and Vite accept your shared addresses without a change to the project. Set either one under `env` or in the private inputs to replace the list.
+
+For another framework, read the variable in its development settings. In Django:
+
+```python
+ALLOWED_HOSTS = os.environ.get("PARCELA_HOSTS", "").split(",")
+```
 
 For an extra listener, declare `ports: [cache]` at the top level. The command gets `PARCELA_PORT_CACHE`. Your program still has to bind the port. An extra port doesn't get an HTTPS route.
 

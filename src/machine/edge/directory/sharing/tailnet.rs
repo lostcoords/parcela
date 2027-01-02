@@ -101,8 +101,8 @@ impl Directory {
         let reply = device.prepare(
             machine,
             grant,
-            host.binding,
-            host.hostname.clone(),
+            host.clone(),
+            store.short_name(owner, invite.name.binding)?,
             &self.registry,
             &entry.claim,
         )?;

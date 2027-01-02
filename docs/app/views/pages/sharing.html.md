@@ -41,7 +41,7 @@ parcela share tailnet web
 
 If your account can share on Tailscale, each app is shared when it starts. Only your paired devices can open it until you approve someone. To share by hand instead, open **Sharing** in the dashboard and turn off **Share apps on Tailscale when they start**. If you end a share, it stays ended until the app starts again.
 
-A private domain is the easier choice once you share more than a couple of apps. Each Tailscale Service needs its own approval from a tailnet administrator. With a domain, a new app needs none.
+A private domain is the easier choice once you share more than a couple of apps. Each Tailscale Service needs its own approval from a tailnet administrator. With a domain, a new app needs none. It also gets a short address: `https://shop.your-domain` leads to the app's full one, and `https://parcela.your-domain` opens your dashboard from a paired device. If two checkouts would use the same short address, the older one keeps it.
 
 Before sharing, run `parcela --json status` and check the service's `tailnet_candidate`. This is the address a share would use. Knowing it early lets your app prepare its allowed hosts and callback URLs. Changing the planned origin can require a reviewed restart. Parcela preserves the real request hostname.
 

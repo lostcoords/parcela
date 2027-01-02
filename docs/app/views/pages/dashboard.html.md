@@ -16,7 +16,7 @@ A `.localhost` link only works on the server. To manage a project from a differe
 
 ## Reopen the local dashboard
 
-Bookmark `https://parcela.localhost` if [port 443](/docs/installation#addresses-without-a-port) is enabled. With the default installation use `https://parcela.localhost:1443`. If your administrator chose another HTTPS port, use that port.
+With a private domain, `https://parcela.` followed by that domain opens the dashboard from a paired device. On this computer, bookmark `https://parcela.localhost` if [port 443](/docs/installation#addresses-without-a-port) is enabled. With the default installation use `https://parcela.localhost:1443`. If your administrator chose another HTTPS port, use that port.
 
 On a single-account installation, the shortcut takes you to your dashboard. With several accounts, enter the alias shown by `parcela doctor`. This browser remembers your choice. Append `/choose` to the shortcut to switch accounts.
 

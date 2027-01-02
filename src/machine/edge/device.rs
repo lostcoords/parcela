@@ -377,6 +377,7 @@ impl Service {
                     tokio::select! {
                         _=online.accept()=>{},
                         _=online.review()=>{},
+                        _=online.entrances(machine.edge_uid)=>{},
                         _=online.renew()=>{},
                         _=online.maintain(&self.devices)=>{},
                         _=online.watch(assignment)=>{},

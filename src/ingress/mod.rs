@@ -121,6 +121,7 @@ impl Limits {
 
 enum Binding {
     Shortcut(Arc<shortcut::Shortcut>),
+    Short(lease::Redirect),
     Loopback(Option<Access>),
     #[cfg(all(target_os = "linux", feature = "native-lan"))]
     Lan(lan::Target),
@@ -215,6 +216,22 @@ impl Registry {
         self.insert(hostname, account, id, streams, Binding::Loopback(purpose))
     }
 
+    /// A loopback name that only redirects to another address of its owner.
+    pub(crate) fn short(&self, hostname: &str, target: &Claim, streams: usize) -> Result<Claim> {
+        ensure!(
+            hostname != shortcut::HOST && policy::valid_name(hostname),
+            "invalid local hostname"
+        );
+        let redirect = lease::Redirect::new(&target.name, None, || true);
+        self.insert(
+            hostname,
+            target.account,
+            target.id,
+            streams,
+            Binding::Short(redirect),
+        )
+    }
+
     fn insert(
         &self,
         hostname: &str,
@@ -228,6 +245,7 @@ impl Registry {
         let mut names = self.names.write().expect("route directory");
         let purpose = match &binding {
             Binding::Loopback(purpose) => *purpose,
+            Binding::Short(_) => None,
             Binding::Shortcut(_) => anyhow::bail!("installation-only dashboard shortcut"),
             #[cfg(all(target_os = "linux", feature = "native-lan"))]
             Binding::Lan(_) => anyhow::bail!("LAN aliases require a current local reservation"),
@@ -494,9 +512,10 @@ impl Edge {
                 _ => self.routes.port,
             };
             let (name, peer, identity) = match (&entry.binding, source) {
-                (Binding::Loopback(_) | Binding::Shortcut(_), Source::Loopback(ip, _)) => {
-                    (policy::Sni::local(name)?, ip, ip.to_string())
-                }
+                (
+                    Binding::Loopback(_) | Binding::Short(_) | Binding::Shortcut(_),
+                    Source::Loopback(ip, _),
+                ) => (policy::Sni::local(name)?, ip, ip.to_string()),
                 #[cfg(feature = "private-ingress")]
                 (Binding::Tailnet(target), Source::Tailnet(evidence)) => {
                     // Require protocol negotiation on a private stream.
@@ -519,7 +538,10 @@ impl Edge {
                 entry.binding,
                 Binding::Loopback(Some(Access::Dashboard)) | Binding::Shortcut(_)
             );
-            let private = !matches!(entry.binding, Binding::Loopback(_) | Binding::Shortcut(_));
+            let private = !matches!(
+                entry.binding,
+                Binding::Loopback(_) | Binding::Short(_) | Binding::Shortcut(_)
+            );
             let connections = if control {
                 &entry.limits.control_connections
             } else if private {
