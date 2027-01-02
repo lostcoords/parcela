@@ -4,9 +4,9 @@
   <div class="dash-identity">
     <strong><%= name %></strong>
     <code>~/code/<%= name %></code>
-    <span class="dash-badge dash-when-ready">Ready</span>
-    <span class="dash-badge dash-when-starting">Starting</span>
-    <span class="dash-badge dash-when-stopped">Stopped</span>
+    <span class="dash-badge dash-when-ready"><%= home_icon "check-circle", variant: :solid %> Ready</span>
+    <span class="dash-badge dash-when-starting"><%= home_icon "clock", variant: :solid %> Starting</span>
+    <span class="dash-badge dash-when-stopped"><%= home_icon "stop-circle", variant: :solid %> Stopped</span>
   </div>
   <p class="dash-url">
     <code class="dash-when-ready"><%= services.values.first %>.localhost:1443 <%= home_icon "arrow-up-right" %></code>

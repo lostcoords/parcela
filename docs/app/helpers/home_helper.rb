@@ -1,7 +1,7 @@
 module HomeHelper
   AGENT_NAMES = ["Codex", "Claude Code", "Cursor", "Copilot", "Gemini CLI", "OpenCode"].freeze
-  DASHBOARD_PAGES = { "Projects" => "folder", "Services" => "server-stack", "Sharing" => "window",
-                      "Settings" => "adjustments-horizontal" }.freeze
+  DASHBOARD_PAGES = { "Projects" => "map", "Services" => "server-stack", "Sharing" => "share",
+                      "Settings" => "cog-6-tooth" }.freeze
   # Example checkouts for the dashboard preview. Each web service keeps its own name.
   DASHBOARD_PROJECTS = {
     "shop" => [
@@ -37,7 +37,7 @@ module HomeHelper
   def home_icon(name, class: nil, **) = lc_icon(name, class: ["home-icon", binding.local_variable_get(:class)], **)
 
   def project_mark(project)
-    tag.span(home_icon(project == "shop" ? "cube" : "bolt"), class: "dash-mark dash-mark--#{project}")
+    home_icon("cube", variant: :solid, class: "dash-mark")
   end
 
   # The dashboard draws a checkout as a plot with one building per service.

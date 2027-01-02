@@ -24,7 +24,7 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 ## Find your checkout
 
-**Projects** shows each checkout as a plot of land with one building per service. Tall orange buildings are running, and dashed outlines are stopped. Anything that needs a decision is listed first, under **Needs attention**.
+**Projects** shows each checkout as a plot of land with one building per service. Tall buildings are running, and dashed outlines are stopped. Each project has its own color. Anything that needs a decision is listed first, under **Needs attention**.
 
 Choose a checkout to open its page.
 
@@ -33,7 +33,7 @@ Choose a checkout to open its page.
 - **Commands & data** shows what Start will run and where the data lives.
 - **Details** has the IDs, ports and reserved names, and lets you remove the checkout.
 
-**Start** and **Stop** control the whole checkout. Your browser's Back button returns to the list as you left it.
+**Start** and **Stop** control the whole checkout. Your browser's Back button returns to the list as you left it. To make room, choose **Collapse menu** beside the logo. Only the icons stay, and this browser remembers it.
 
 **Services** lists one row per service across active runs. Filter by status or press `/` and enter a service name, process ID or port. Check the **Checkout** column, then choose the project name in that row to open the checkout.
 

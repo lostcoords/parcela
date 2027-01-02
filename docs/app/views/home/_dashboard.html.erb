@@ -5,17 +5,17 @@
   <div class="dash-rail" aria-hidden="true">
     <strong><%= image_tag "logo.svg", alt: "", width: 26, height: 26 %> Parcela</strong>
     <% HomeHelper::DASHBOARD_PAGES.each_with_index do |(page, icon), index| %>
-      <span class="dash-link<%= " dash-link--current" if index.zero? %>"><%= home_icon icon %> <%= page %></span>
+      <span class="dash-link dash-link--<%= page.downcase %><%= " dash-link--current" if index.zero? %>"><%= home_icon icon, variant: index.zero? ? :solid : :outline %> <%= page %></span>
     <% end %>
     <p>Your projects</p>
     <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>
-      <span class="dash-link"><%= project_mark(project) %> <%= project %> <small><%= rows.size %></small></span>
+      <span class="dash-link dash-tone--<%= project %>"><%= project_mark(project) %> <%= project %> <small><%= rows.size %></small></span>
     <% end %>
-    <span class="dash-edge"><i></i> HTTPS edge <code>:1443</code></span>
+    <span class="dash-edge"><%= home_icon "globe-alt" %> HTTPS edge <code>:1443</code></span>
   </div>
   <div class="dash-main">
     <div class="dash-head" aria-hidden="true">
-      <strong>Projects</strong>
+      <strong><%= home_icon "map", variant: :solid %> Projects</strong>
       <span class="dash-add"><%= home_icon "plus" %> Add checkout</span>
     </div>
     <p class="dash-filters">
@@ -25,8 +25,8 @@
       <span class="dash-search" aria-hidden="true"><%= home_icon "magnifying-glass" %> Find a checkout or URL <kbd>/</kbd></span>
     </p>
     <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>
-      <p class="dash-project"><%= project_mark(project) %> <%= project %></p>
-      <div class="dash-parcels">
+      <p class="dash-project dash-tone--<%= project %>"><%= project_mark(project) %> <%= project %></p>
+      <div class="dash-parcels dash-tone--<%= project %>">
         <% rows.each do |row| %>
           <%= render "home/checkout", **row %>
         <% end %>

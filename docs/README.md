@@ -91,15 +91,7 @@ The landing page tells three scenes as you scroll. `home_story_controller.js` se
 
 After a lostcoords-ui upgrade, run `bin/rails g lostcoords_ui:agents`. Include the refreshed `AGENTS.md` with the lockfile and check search in a browser. The Rails suite checks the kit version.
 
-To work on the kit alongside the site, use a trusted sibling checkout at the pinned revision. The Gemfile pins a commit without a branch name, so this local override skips Bundler's branch-name check for this app. Revision checks still apply.
-
-```sh
-bundle config set --local local.lostcoords-ui ../../lostcoords-ui
-bundle config set --local disable_local_branch_check true
-bundle info --path lostcoords-ui
-```
-
-These settings stay in the ignored `docs/.bundle` directory. To return to the pinned source, run `bundle config unset --local local.lostcoords-ui` and `bundle config unset --local disable_local_branch_check`.
+To work on the kit alongside the site, point `docs/Gemfile` at a sibling checkout with `path: "../../lostcoords-ui"` and run `bundle install`. Restore the Gemfile and lockfile before you commit.
 
 The site uses a light theme with the orange Parcela mark from the dashboard. The header and favicon render `app/assets/images/logo.svg`. The social cards use the same mark, and the Apple touch icon has a white background. The landing footer uses `app/assets/images/parcela-terrain.webp`. `app/models/parcel_scene.rb` draws the other parcels as SVG in the same halftone, and `app/helpers/parcel_helper.rb` lays out each scene.
 
