@@ -6,20 +6,33 @@ registerIcons({
   pulls: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5v8M5 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5V9q0-3-3-3h-3m3-3-3 3 3 3"/></svg>'
 });
 const glyphs = {
-  projects: "folder", services: "server-stack", access: "window", pulls: "pulls",
-  issues: "exclamation-circle", settings: "adjustments-horizontal", logout: "arrow-right-on-rectangle",
+  projects: "map", services: "server-stack", access: "share", pulls: "pulls",
+  issues: "exclamation-triangle", settings: "cog-6-tooth", logout: "arrow-right-on-rectangle",
   branch: "branch", refresh: "arrow-path", plus: "plus", search: "magnifying-glass",
-  copy: "document-duplicate", expand: "chevron-right", open: "arrow-up-right", logs: "command-line", start: "play",
-  stop: "stop", close: "x-mark", check: "check", menu: "bars-3", monitor: "computer-desktop"
+  copy: "document-duplicate", expand: "chevron-right", open: "arrow-up-right", logs: "command-line",
+  close: "x-mark", check: "check", menu: "bars-3", collapse: "chevron-double-left",
+  monitor: "computer-desktop", folder: "folder", commands: "code-bracket", data: "circle-stack",
+  details: "information-circle", reserved: "bookmark", remove: "trash", devices: "device-phone-mobile",
+  lock: "lock-closed", identity: "user-circle", quota: "chart-bar", health: "heart", policy: "scale",
+  certificate: "shield-check", inbox: "inbox", sandbox: "cube-transparent", edge: "globe-alt"
+};
+// Filled glyphs mark the current page, a project and a reported state.
+const solid = {
+  start: "play", stop: "stop", project: "cube",
+  "projects-current": "map", "services-current": "server-stack", "access-current": "share", "settings-current": "cog-6-tooth",
+  good: "check-circle", bad: "x-circle", busy: "clock", idle: "stop-circle", shared: "signal"
 };
 
 // Render static controls once. The browser clones these nodes and supplies
 // account data through DOM properties, never through HTML interpolation.
-const marks = ["cube", "sun", "fire", "bolt", "globe-alt", "sparkles", "cloud", "beaker"] as const;
 const controls = {
   ...Object.fromEntries(Object.entries(glyphs).map(([key, name]) => [
     "icon-" + key,
-    <LcIcon name={name} variant={["start", "stop"].includes(key) ? "solid" : "outline"} class={`icon glyph-${key}`} />
+    <LcIcon name={name} class={`icon glyph-${key}`} />
+  ])),
+  ...Object.fromEntries(Object.entries(solid).map(([key, name]) => [
+    "icon-" + key,
+    <LcIcon name={name} variant="solid" class={`icon glyph-${key}`} />
   ])),
   row: <LcButton variant="ghost" size="sm" class="quiet lc-button-row" />,
   outline: <LcButton variant="outline" size="sm" />,
@@ -30,8 +43,7 @@ const controls = {
   number: <LcInput type="text" inputmode="numeric" placeholder="42" autocomplete="off" aria-label="PR number" />,
   commit: <LcInput type="text" placeholder="Full commit ID" autocomplete="off" spellcheck="false" aria-label="Your PR head commit" />,
   input: <LcInput type="text" autocomplete="off" spellcheck="false" aria-label="Name" />,
-  search: <LcInput type="search" autocomplete="off" aria-label="Search" />,
-  marks: marks.map(name => <LcIcon name={name} />).join("")
+  search: <LcInput type="search" autocomplete="off" aria-label="Search" />
 };
 
 async function render(source: string, destination: string, slots: Record<string, unknown>) {
@@ -45,6 +57,7 @@ async function render(source: string, destination: string, slots: Record<string,
 }
 
 await render("shell.html", "../index.html", {
+  collapse: <LcButton variant="ghost" id="collapse" aria-controls="sidebar" />,
   menu: <LcButton variant="ghost" id="menu" aria-controls="sidebar" aria-expanded="false">Menu</LcButton>,
   close: <LcButton variant="ghost" id="close" aria-label="Close" />,
   controls: Object.entries(controls).map(([name, node]) =>

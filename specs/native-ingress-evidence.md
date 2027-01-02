@@ -32,10 +32,11 @@ changes to another installation or a public release.
   to 1366 pixels.
 - `cargo fmt --check`, Clippy, `cargo test` and `scripts/check` passed on
   Linux x86-64.
-- **Not run.** The templates were edited by hand because Bun and the
-  Lostcoords UI checkout were unavailable, so `bun run check` still has to
-  confirm them. `scripts/check-native`, the VM checks, macOS and a live
-  paired device were not exercised with this layout.
+- The templates and controls were rebuilt with the published Lostcoords UI
+  0.33.0 package. `bun run check` passed. The fixture also covers the
+  collapsed rail, its keyboard labels and its saved width.
+- **Not run.** `scripts/check-native`, the VM checks and macOS were not
+  exercised with this layout.
 
 ## Checkout disclosure and icon controls on 2026-12-28
 

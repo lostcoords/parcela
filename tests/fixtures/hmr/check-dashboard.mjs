@@ -451,6 +451,31 @@ try {
   // Each card draws one building per service and reads as one link target.
   const card = i => page.locator('#checkout-' + workspaceId(i));
   assert.equal(await page.locator('.parcel').count(), 7);
+  // The collapsed rail keeps every name for assistive technology and is remembered.
+  const railWidth = async () => (await page.locator('aside').boundingBox()).width;
+  const wideRail = await railWidth();
+  await by('Collapse menu').click();
+  await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().width < 80);
+  for (const name of ['Services', 'Sharing', 'Settings']) await by(name, page.locator('aside nav')).waitFor();
+  const railName = page.locator('#nav-access .nav-name');
+  await page.locator('#nav-services').press('Tab');
+  await page.waitForFunction(node => getComputedStyle(node).opacity === '1', await railName.elementHandle());
+  await noOverflow();
+  assert.deepEqual(await page.evaluate(() => localStorage.getItem('parcela:rail')), '1');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await by('Collapse menu').isHidden() && await by('Expand menu').isHidden());
+  await by('Menu').click();
+  await by('Sharing', page.locator('aside nav')).getByText('Sharing', { exact: true }).waitFor();
+  await by('Menu').click();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await by('Expand menu').click();
+  await page.waitForFunction(width => document.querySelector('aside').getBoundingClientRect().width === width, wideRail);
+  // A project has one color on its shortcut, heading and cards.
+  const tone = async locator => (await locator.getAttribute('class')).match(/tone-\d/)[0];
+  const color = await tone(page.locator('#checkout-' + workspaceId(1)));
+  assert.equal(await tone(page.locator('#shortcuts [data-project="storefront"]')), color);
+  assert.equal(await tone(page.locator('#checkout-' + workspaceId(2))), color);
+  assert.notEqual(await tone(page.locator('#shortcuts [data-project="platform"]')), color);
   assert.equal(await card(1).locator('.building.good').count(), 2);
   assert.equal(await card(4).locator('.building.idle').count(), 2);
   assert.equal(await page.locator('.free-parcel').count(), 3);

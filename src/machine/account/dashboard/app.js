@@ -9,6 +9,7 @@
   delete window.parcelaTicket;
 
   const $ = selector => document.querySelector(selector);
+  const tones = 5;
   const views = {
     projects: 'Projects',
     services: 'Services',
@@ -104,8 +105,16 @@
     return list;
   }
 
+  const sectionIcons = {
+    Commands: 'commands', Data: 'data', Checkout: 'folder', 'Reserved names': 'reserved', 'Remove checkout': 'remove',
+    'Share a service': 'access', 'This browser': 'monitor', 'Private dashboard': 'lock', 'Paired devices': 'devices',
+    Identity: 'identity', 'Account quotas': 'quota', 'Account defaults': 'folder', Health: 'health',
+    'Machine policy': 'policy', Certificates: 'certificate', 'Review inbox': 'inbox', 'Review sandbox': 'sandbox',
+    'Local PR checkouts': 'branch'
+  };
+
   function section(title, ...items) {
-    return element('section', 'card', element('h2', '', title), ...items);
+    return element('section', 'card', element('h2', '', sectionIcons[title] ? icon(sectionIcons[title]) : null, title), ...items);
   }
 
   function badge(status) {
@@ -113,7 +122,11 @@
     const bad = ['failed', 'uncertain', 'unavailable', 'exited', 'owner_unavailable', 'certificate_unavailable', 'edge_unavailable', 'conflict', 'unverified'];
     const busy = ['starting', 'stopping', 'pending', 'restarting', 'verifying', 'release_pending', 'retirement_pending'];
     const tone = good.includes(status) ? 'good' : bad.includes(status) ? 'bad' : busy.includes(status) ? 'busy' : '';
-    return text(label(status), `badge ${tone}`);
+    return stateBadge(label(status), tone);
+  }
+
+  function stateBadge(title, tone) {
+    return element('span', `badge ${tone}`, icon(tone || 'idle'), title);
   }
 
   function notify(message) {
@@ -308,7 +321,9 @@
     const nav = $('aside nav');
     if (!nav.childElementCount) {
       for (const [id, name] of Object.entries(views)) {
-        const item = button(name, () => navigate(id), { glyph: id, variant: 'row' });
+        const item = button('', () => navigate(id), { glyph: id, variant: 'row' });
+        if (id !== 'pulls') item.append(icon(id + '-current'));
+        item.append(text(name, 'nav-name'));
         item.id = 'nav-' + id;
         if (id === 'projects') item.append(count(0));
         nav.append(item);
@@ -326,11 +341,11 @@
     for (const [id, items] of byProject(state.workspaces)) {
       const name = clean(id);
       const link = button('', () => navigate('projects', { project: id }), { variant: 'row' });
-      link.append(projectMark(id), text(name, 'shortcut-name'));
+      link.append(projectMark(id), text(name, 'nav-name'));
       if (items.some(ws => hasIssue(ws) || failedService(ws))) link.append(text('', 'offline'));
       link.append(count(items.length));
+      link.classList.add(projectTone(id));
       link.dataset.project = id;
-      link.title = name;
       link.setAttribute('aria-label', 'View ' + name + ' · ' + noun(items.length, 'checkout'));
       shortcuts.append(link);
       if (focused === id) link.focus({ preventScroll: true });
@@ -338,11 +353,10 @@
     shortcuts.hidden = !state.workspaces.length;
     markCurrent();
     const { account, health } = state;
-    const edge = button('HTTPS edge', () => navigate('settings'), { variant: 'row', classes: 'edge' });
-    edge.prepend(text('', health.edge === 'connected' ? 'online' : 'offline'));
-    edge.append(code(`:${health.port}`));
-    edge.title = label(health.edge);
-    edge.setAttribute('aria-label', 'HTTPS edge · ' + edge.title + ' · Port ' + health.port);
+    const edge = button('', () => navigate('settings'), { variant: 'row', classes: 'edge', glyph: 'edge' });
+    edge.classList.toggle('down', health.edge !== 'connected');
+    edge.append(element('span', 'nav-name', 'HTTPS edge ', code(`:${health.port}`)));
+    edge.setAttribute('aria-label', 'HTTPS edge · ' + label(health.edge) + ' · Port ' + health.port);
     const logout = button('Sign out', signOut, { glyph: 'logout', only: true, variant: 'ghost' });
     $('#identity').replaceChildren(edge,
       div('profile', text(account.alias.slice(0, 2).toUpperCase(), 'avatar'),
@@ -355,6 +369,16 @@
       if (current) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     }
+  }
+
+  // Only the width of the rail is remembered, in this browser.
+  function collapseRail(collapsed) {
+    document.body.classList.toggle('rail', collapsed);
+    const toggle = $('#collapse');
+    const title = collapsed ? 'Expand menu' : 'Collapse menu';
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.setAttribute('aria-label', title);
+    toggle.title = title;
   }
 
   function menu(open) {
@@ -402,7 +426,9 @@
     document.title = title + ' · Parcela';
     const heading = $('#heading');
     const firstPage = !heading.hasChildNodes();
-    heading.textContent = title;
+    // A page keeps the icon and color it has in the sidebar.
+    heading.replaceChildren(ws ? '' : project ? projectMark(project) : icon(view === 'pulls' ? view : view + '-current'), title);
+    heading.dataset.view = project ? '' : view;
     breadcrumbs(ws);
     const actions = $('#actions');
     actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, variant: 'ghost' }));
@@ -529,7 +555,7 @@
     const source = sourcePicker(sources, ws => {
       choices.replaceChildren(
         choice('plus', 'New checkout', 'Create a folder from the latest commit.', () => nameWorktree(ws)),
-        choice('projects', 'Browse checkouts', 'Register a folder you already have.', () => browseWorktrees(ws)),
+        choice('folder', 'Browse checkouts', 'Register a folder you already have.', () => browseWorktrees(ws)),
         choice('pulls', 'Prepare PR checkout', 'Use the exact commit of your own pull request.', () => pullCheckout(sources)));
     }, within);
     panel.append(source, choices, note('Checkouts stay stopped until you start them.'), element('details', 'terminal',
@@ -545,10 +571,20 @@
     return groups;
   }
 
+  // A project has one color everywhere: its cube, its cards and its buildings.
+  // Two projects share a color only when there are more projects than colors.
+  function projectTone(id) {
+    const used = new Map();
+    for (const name of Array.from(byProject(state.workspaces).keys()).sort()) {
+      let tone = Math.abs(Array.from(name).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0) % tones);
+      while (used.size < tones && Array.from(used.values()).includes(tone)) tone = (tone + 1) % tones;
+      used.set(name, tone);
+    }
+    return 'tone-' + (used.get(id) ?? 0);
+  }
+
   function projectMark(id) {
-    const hash = Array.from(id).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0);
-    const marks = $('#ui-marks').content.children;
-    return element('span', 'mark tone-' + Math.abs(hash % 5), marks[Math.abs(hash % marks.length)].cloneNode(true));
+    return element('span', 'mark ' + projectTone(id), icon('project'));
   }
 
   function pathLabel(path) {
@@ -781,7 +817,7 @@
     if (urls && local.length > 1) urls.append(count('+' + (local.length - 1)));
     const services = serviceEntries(ws, local).length;
     const size = hasLiveRun(ws) && services ? noun(services, 'service') : checkoutType(ws);
-    const item = element('article', 'parcel',
+    const item = element('article', 'parcel ' + projectTone(ws.project),
       div('parcel-head', plot(ws), div('parcel-name', open, pathLabel(clean(ws.path)), checkoutStatus(ws))), urls,
       hits?.size ? div('hits', ...Array.from(hits, hit => code(hit))) : null,
       div('parcel-foot', text(size, 'muted'), checkoutActions(ws, true)));
@@ -792,7 +828,7 @@
   function checkoutStatus(ws) {
     const shared = currentGrants(ws).some(share => shareState(share) === 'published');
     return div('checkout-status', workspaceBadge(ws),
-      sharingIssues(ws).length ? text('Sharing issue', 'badge busy') : shared ? text('Shared', 'badge shared') : null);
+      sharingIssues(ws).length ? stateBadge('Sharing issue', 'busy') : shared ? stateBadge('Shared', 'shared') : null);
   }
 
   // A checkout drawn as a plot of land with one building per service.
@@ -845,6 +881,7 @@
     return actions;
   }
 
+  const tabIcons = { services: 'services', sharing: 'access', plan: 'commands', details: 'details' };
   const checkoutTabs = { services: 'Services', sharing: 'Sharing', plan: 'Commands & data', details: 'Details' };
 
   function checkoutPage(ws) {
@@ -866,13 +903,13 @@
       const item = button(name, () => {
         tab = id;
         renderContent();
-      }, { variant: 'row', key: 'tab-' + id });
+      }, { variant: 'row', key: 'tab-' + id, glyph: tabIcons[id] });
       if (id === 'sharing' && currentGrants(ws).length) item.append(count(currentGrants(ws).length));
       if (id === tab) item.setAttribute('aria-current', 'true');
       tabs.append(item);
     }
     const bodies = { services: servicesTab, sharing: sharingTab, plan: planTab, details: detailsTab };
-    const body = element('article', 'checkout-page', head, tabs, div('tab-body', ...bodies[tab](ws, entries).filter(Boolean)));
+    const body = element('article', 'checkout-page ' + projectTone(ws.project), head, tabs, div('tab-body', ...bodies[tab](ws, entries).filter(Boolean)));
     body.id = 'checkout-' + ws.workspace;
     return body;
   }
@@ -973,7 +1010,8 @@
     const { names, loading } = reservations;
     const current = new Set(endpoints(ws).map(ep => ep.hostname));
     const reserved = (names?.[ws.workspace] || []).filter(host => !current.has(host)).map(localUrl).filter(Boolean);
-    const inactive = element('section', 'card reserved', element('h2', '', 'Reserved names'));
+    const inactive = section('Reserved names');
+    inactive.classList.add('reserved');
     if (loading) inactive.append(note('Checking reserved names…'));
     else if (!names) inactive.append(note('Some reserved names could not be checked. Refresh to try again.'));
     else if (reserved.length) inactive.append(
@@ -1536,7 +1574,7 @@
   }
 
   function deviceStatus(device) {
-    return device.active ? text('Active', 'badge good') : text('Suspended', 'badge busy');
+    return device.active ? stateBadge('Active', 'good') : stateBadge('Suspended', 'busy');
   }
 
   async function reviewDevice(device) {
@@ -2905,6 +2943,16 @@
     if (back) back.click();
     else closeDialog();
   });
+  $('#collapse').append(icon('collapse'));
+  $('#collapse').addEventListener('click', () => {
+    const collapsed = !document.body.classList.contains('rail');
+    // Slide only for this click, not when the page loads or resizes.
+    document.body.classList.add('sliding');
+    setTimeout(() => document.body.classList.remove('sliding'), 250);
+    collapseRail(collapsed);
+    try { localStorage.setItem('parcela:rail', collapsed ? '1' : '0'); } catch { /* Storage can be blocked. */ }
+  });
+  try { collapseRail(localStorage.getItem('parcela:rail') === '1'); } catch { collapseRail(false); }
   $('#menu').prepend(icon('menu'));
   $('#menu').addEventListener('click', () => menu($('#menu').getAttribute('aria-expanded') !== 'true'));
   // WebKit can report key code 229 with isComposing false at the end of input.

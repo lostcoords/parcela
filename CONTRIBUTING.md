@@ -60,12 +60,12 @@ Edit the Markdown views under `docs/app/views/pages`. Register new pages in `doc
 
 Cargo embeds the checked-in dashboard assets. Building Parcela alone needs no UI tooling.
 
-To edit the templates or shared controls, use [Bun](https://bun.sh/) and a trusted `../lostcoords-ui` checkout with its Ruby and npm build dependencies installed. The 0.31.0 build was verified at `c892edc25387`. Run these commands from the Parcela repository root.
+To edit the templates or shared controls, install [Bun](https://bun.sh/). The locked dependencies include the published `@lostcoords/ui` package. Run these commands from the Parcela repository root.
 
 ```sh
 (
   cd src/machine/account/dashboard/ui
-  bun run kit
+  bun install --frozen-lockfile --ignore-scripts
   bun run build
   bun run check
 )
@@ -73,9 +73,7 @@ To edit the templates or shared controls, use [Bun](https://bun.sh/) and a trust
 PARCELA_NO_TRUST=1 node tests/fixtures/hmr/check-dashboard.mjs
 ```
 
-`bun run kit` builds the sibling's npm package into the ignored `ui/.lostcoords-ui/` and installs it as a local Bun workspace using the frozen lockfile. Repeat it after kit source edits, then run `bun run build` and `bun run check`. The build reads the local workspace without changing the sibling's `dist/` or registering a global link.
-
-Edit the shells and component templates in `ui/`. Include the generated HTML, CSS, fonts and notices in the change. After a kit version change, update the workspace version in `package.json`, refresh `bun.lock` with `bun install` against the new local build, and regenerate `ui/AGENTS.md` with `bunx lc-check --agents` from that directory.
+Edit the shells and component templates in `ui/`. Include the generated HTML, CSS, fonts and notices in the change. To upgrade the kit, change its version in `package.json`, run `bun install --ignore-scripts` and the build, then regenerate `ui/AGENTS.md` with `bunx lc-check --agents` from that directory.
 
 The dashboard loads without a JavaScript framework or external resources. Keep account data out of the templates. The browser clones controls and sets text and properties in `app.js`. Edit `style.css` for the dashboard layout. The native dialog keeps the current review and its one-use approval together.
 
