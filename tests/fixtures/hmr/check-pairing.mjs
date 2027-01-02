@@ -165,7 +165,7 @@ async function test() {
     const request = (await visitors()).find(v => v.code === code);
     assert(request && request.state === 'requested' && request.peer === ip && request.request_expires_in > 0 &&
       request.request_expires_in <= 300 && request.access_expires_in > 3500);
-    assert.deepEqual(Object.keys(request).sort(), ['access_expires_in', 'code', 'id', 'last_app_response', 'peer', 'request_expires_in', 'state']);
+    assert.deepEqual(Object.keys(request).sort(), ['access_expires_in', 'code', 'id', 'last_app_response', 'own', 'peer', 'request_expires_in', 'state']);
     assert.equal(request.last_app_response, null);
     return request.id;
   }
@@ -202,7 +202,7 @@ async function test() {
     const jar = await contexts[i].cookies(origin);
     assert.deepEqual(jar.map(c => c.name).sort(), ['__Host-parcela-access', 'app']);
     const auth = jar.find(c => c.name === '__Host-parcela-access');
-    assert(auth.httpOnly && auth.secure && auth.path === '/' && auth.sameSite === 'Strict' &&
+    assert(auth.httpOnly && auth.secure && auth.path === '/' && auth.sameSite === 'Lax' &&
       auth.domain === name && auth.value.length === 64);
     grants.push(auth.name + '=' + auth.value);
     assert.equal(await page.evaluate(() => document.cookie), '');
