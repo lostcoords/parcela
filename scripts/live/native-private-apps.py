@@ -198,6 +198,34 @@ def install_leaf(zone, host):
         path.chmod(0o600)
 
 
+def standing(login, name, run):
+    """Standing consent shares each service once per run, and only for its owner."""
+    origin, headers = accounts.dashboard(login)
+
+    def consent(on):
+        accounts.request(origin, "/api/preferences", {"share_on_start": on, "colors": {}}, headers=headers)
+
+    def automatic():
+        poll(lambda: cli(login, "status")["shares"])
+        return expect(login)
+
+    consent(True)
+    assert automatic()["url"] == "https://" + name
+    assert not cli(login, "unshare", "--if-run", run)["shares"]
+    time.sleep(8)
+    assert not status(login)["shares"], "an ended share came back in the same run"
+    cli(login, "down")
+    state = cli(login, "up")
+    # The share can already be there when the command returns.
+    pid = accounts.check_app(login, {**state, "shares": []})
+    assert automatic()["run"] == state["run"] != run
+    assert not cli("alice", "status")["shares"]
+    consent(False)
+    assert not cli(login, "unshare", "--if-run", state["run"])["shares"]
+    print("PASS standing consent shares once per run and leaves an ended share and another owner alone")
+    return name, pid, state["run"]
+
+
 def services():
     assert os.geteuid() == 0 and "parcelavm" in Path("/proc/cmdline").read_text().split()
     assert os.listdir("/sys/class/net") == ["lo"]
@@ -236,6 +264,7 @@ def services():
         same_local(login, assignments[login][1])
         assert closed(slot)
     print("PASS private origin requires restart, exact Service assignment and explicit publication")
+    assignments["bob"] = standing("bob", names[1], assignments["bob"][2])
     share("bob")
     share("alice")
     for slot, name, other in [(1, names[0], names[1]), (2, names[1], names[0])]:

@@ -101,6 +101,11 @@ For one approved endpoint, use **Share on Tailscale** in the dashboard or
 separately. A single endpoint can have one external audience. End the old
 grant before changing audiences. A tailnet share stays available until the
 run stops, the owner ends sharing or the edge loses the required evidence.
+An owner can turn on **Share apps on Tailscale when they start** under
+**Sharing**. The user service then shares each healthy HTTP service once
+per run, through the same checks. It saves that decision before asking the
+edge, so an ended or uncertain share never returns until the next run.
+Each browser still needs approval.
 Repeating a share keeps its original grant. Visitor approvals remain
 time-limited. LAN sharing keeps its existing one-hour limit.
 

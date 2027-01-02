@@ -185,8 +185,7 @@
   font-weight: 550;
 }
 
-.dash-link,
-.dash-edge {
+.dash-link {
   display: flex;
   align-items: center;
   gap: 0.625rem;
@@ -202,8 +201,7 @@
   font-weight: 640;
 }
 
-.dash-rail .home-icon,
-.dash-head > strong .home-icon { color: var(--parcela-brand); }
+.dash-rail .home-icon { color: var(--parcela-brand); }
 
 .dash-rail > strong .home-icon {
   width: 1rem;
@@ -215,14 +213,8 @@
 .dash-tone--shop { --tone: #0f9484; }
 .dash-tone--blog { --tone: #ed5321; }
 
-.dash-link small,
-.dash-edge code {
+.dash-link small {
   margin-left: auto;
-}
-
-.dash-edge {
-  margin-top: auto;
-  font-size: 0.75rem;
 }
 
 .dash .dash-mark {
@@ -239,22 +231,6 @@
   padding: 1.5rem 1.75rem 1.75rem;
 }
 
-.dash-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.dash-head strong {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 1.625rem;
-  letter-spacing: -0.04em;
-}
-
-.dash-add,
 .dash-search {
   display: flex;
   align-items: center;
@@ -264,17 +240,6 @@
   border-radius: 0.5rem;
   border: 1px solid #d9d1ca;
   font-weight: 550;
-}
-
-.dash-add {
-  border-color: transparent;
-  color: #fff;
-  background: #cf3f10;
-}
-
-.dash-add .home-icon {
-  width: 0.875rem;
-  height: 0.875rem;
 }
 
 .dash-filters {

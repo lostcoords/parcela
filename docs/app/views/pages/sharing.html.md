@@ -39,6 +39,10 @@ Neither option changes Tailscale Serve on the host. Parcela doesn't use Funnel. 
 parcela share tailnet web
 ```
 
+To share every app as soon as it starts, open **Sharing** in the dashboard and turn on **Share apps on Tailscale when they start**. It's off by default. Each new browser still needs your approval. If you end a share, it stays ended until the app starts again.
+
+A private domain is the easier choice once you share more than a couple of apps. Each Tailscale Service needs its own approval from a tailnet administrator. With a domain, a new app needs none.
+
 Before sharing, run `parcela --json status` and check the service's `tailnet_candidate`. This is the address a share would use. Knowing it early lets your app prepare its allowed hosts and callback URLs. Changing the planned origin can require a reviewed restart. Parcela preserves the real request hostname.
 
 ## Approve a visitor

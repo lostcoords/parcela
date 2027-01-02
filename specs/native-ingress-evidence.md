@@ -21,6 +21,21 @@ changes to another installation or a public release.
 | E · Reviews | [Installed inbox and isolated launch](native-review-control.md), [read-only private GitHub check](native-review-github.md#private-repository-check), real nested guests | Test an independently approved private revision over the actual private device, physical power loss and representative resource use. Optional write reporting stays disabled |
 | F · Replacement | [Offline v0.14 retirement](native-cutover.md) and [candidate archives](native-core-evidence.md) | Meet the local gates, test all target archive and OS combinations, account for retained resources, verify retirement on existing installations and recheck every user entry point |
 
+## Sharing on start and the connection map on 2027-01-02
+
+- **N11, isolated Linux VM.** `scripts/check-native-device-vm --apps` passed
+  on Linux x86-64 with the synthetic SDK. With **Share apps on Tailscale when
+  they start** on, a healthy app was shared once in each run. An ended share
+  did not return in the same run, and the other owner's app stayed private.
+  The run also covered sharing from the paired dashboard, separate browser
+  approval, Services, an operator domain, renewal and retirement. The browser
+  steps now follow the current dashboard layout.
+- **N8, fixture only.** `tests/fixtures/hmr/check-dashboard.mjs` passed with
+  the map, project colors, the sharing switch and its review.
+- `cargo fmt --check`, Clippy, `cargo test` and `scripts/check` passed.
+- **Not run.** The other VM modes, `scripts/check-native`, macOS and a share
+  on a real tailnet.
+
 ## Dashboard rebuilt around checkouts on 2027-01-02
 
 - **N8, N11, fixture only.** Projects shows one card per checkout. Each

@@ -11,13 +11,9 @@
     <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>
       <span class="dash-link dash-tone--<%= project %>"><%= project_mark(project) %> <%= project %> <small><%= rows.size %></small></span>
     <% end %>
-    <span class="dash-edge"><%= home_icon "globe-alt" %> HTTPS edge <code>:1443</code></span>
+    <span class="dash-link"><%= home_icon "plus" %> Add checkout</span>
   </div>
   <div class="dash-main">
-    <div class="dash-head" aria-hidden="true">
-      <strong><%= home_icon "map", variant: :solid %> Projects</strong>
-      <span class="dash-add"><%= home_icon "plus" %> Add checkout</span>
-    </div>
     <p class="dash-filters">
       <span>All <b><%= checkouts.size %></b></span>
       <span>Ready <b data-home-dashboard-target="ready"><%= running.size %></b></span>

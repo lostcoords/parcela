@@ -42,7 +42,6 @@
   font-family: var(--font-sans);
   font-synthesis: none;
 }
-.compact { --gap: 12px }
 [hidden] { display: none !important }
 body { overflow-wrap: anywhere; font-size: 14px; background: var(--background) }
 h1, h2, h3, strong { font-weight: 600 }
@@ -100,11 +99,11 @@ button.icon-only:focus-visible .icon-hint { display: block }
 
 /* Small shared pieces */
 .stack { display: grid; min-width: 0; gap: 3px; text-align: left }
-.actions, .filters, .options, .search, .project-title, .checkout-status, .log-tools, .log-context,
+.actions, .filters, .search, .project-title, .checkout-status, .log-tools, .log-context,
 .service-name, .process-state, .branch, .urls, .url, .port {
   display: flex; align-items: center; gap: 8px; min-width: 0;
 }
-.actions, .options, .filters, .checkout-status, .project-title, .log-context, .service-name, .process-state { flex-wrap: wrap }
+.actions, .filters, .checkout-status, .project-title, .log-context, .service-name, .process-state { flex-wrap: wrap }
 .count, .badge { display: inline-flex; align-items: center; font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums; line-height: 1.4 }
 .count { justify-content: center; padding: 1px 6px; min-width: 20px; border-radius: 6px; color: var(--muted-foreground); background: var(--accent); flex: none }
 .badge { gap: 5px; font-size: 13px; color: var(--muted-foreground) }
@@ -119,6 +118,9 @@ button.icon-only:focus-visible .icon-hint { display: block }
 .tone-2 { --tone: #3b72e0 }
 .tone-3 { --tone: #8a5bd6 }
 .tone-4 { --tone: #d6488f }
+.tone-5 { --tone: #c98a00 }
+.tone-6 { --tone: #4c9a3b }
+.tone-7 { --tone: #64748b }
 .mark { flex: none; display: grid; color: var(--tone) }
 .mark .icon { width: 20px; height: 20px }
 .warning, #failure, #network {
@@ -192,7 +194,7 @@ header img { width: 30px; height: 30px; flex: none }
 #menu { display: none; margin-left: auto }
 #sidebar { isolation: isolate; display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; margin-inline: -5px; padding: var(--lc-focus-clearance) 5px }
 aside nav, #shortcuts { display: grid; gap: 3px; grid-template-columns: minmax(0, 1fr) }
-aside nav button, #shortcuts button, .edge {
+aside nav button, #shortcuts button {
   position: relative; display: flex; justify-content: start; width: 100%; min-height: 40px; padding: 6px 11px; gap: 11px;
   color: var(--detail); font-size: 14px; font-weight: 530; border-radius: 10px;
 }
@@ -214,10 +216,7 @@ aside nav .count { color: #fff; background: var(--danger); border-radius: 99px }
 #shortcuts .offline { margin-left: auto }
 #shortcuts .offline + .count { margin-left: 0 }
 #identity { margin-top: auto; padding-block: 16px }
-.edge { font-size: 13px }
-.edge .icon { width: 20px; height: 20px; color: var(--brand) }
-.edge.down, .edge.down .icon { color: var(--danger) }
-.edge code { margin-left: 3px; font-size: 12px }
+.add .icon { width: 20px; height: 20px; color: var(--brand) }
 .profile { display: flex; gap: 10px; align-items: center; padding: 8px 0 0 5px; height: 52px }
 .profile .stack { gap: 0 }
 .profile .stack > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -232,16 +231,20 @@ aside nav .count { color: #fff; background: var(--danger); border-radius: 99px }
   padding: 28px clamp(24px, 3.2vw, 52px) 72px;
 }
 #network { margin-bottom: 18px }
-.page-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; margin-bottom: 22px }
+.page-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; margin-bottom: 22px; position: relative }
+.page-title:has(.unseen) > :is(#toolbar, #actions) { grid-row: 1 }
+.page-title.bare { margin: 0 }
+.bare #actions { position: absolute; z-index: 1; top: -5px; right: 0 }
 #crumbs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-bottom: 2px }
 .crumb { padding: 4px 0; min-height: 30px; color: var(--muted-foreground) }
 .crumb, .project-link { --lc-button-hover-bg: none }
 #heading { display: flex; align-items: center; gap: 10px; min-height: 40px }
 #heading .icon { width: 28px; height: 28px; color: var(--brand) }
 #heading .mark .icon { color: var(--tone) }
-#intro { grid-column: 1 / -1; color: var(--muted-foreground); max-width: 70ch }
+/* Named for assistive technology. The menu shows where you are. */
+#heading.unseen { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 #actions { display: flex; align-items: center; gap: 6px; grid-column: 2 }
-#toolbar { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(200px, 340px); align-items: center; gap: 12px 18px; margin-top: 16px }
+#toolbar { grid-column: 1; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(200px, 340px); align-items: center; gap: 12px 18px }
 #summary { font-variant-numeric: tabular-nums }
 .filters { gap: 4px }
 .filters button { min-height: 36px; padding: 5px 10px; color: var(--muted-foreground) }
@@ -254,7 +257,6 @@ aside nav .count { color: #fff; background: var(--danger); border-radius: 99px }
 .search input { flex: 1; height: 38px; padding-inline: 38px; font-size: 14px }
 .sections, .project-group, .settings-group, .tab-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start }
 .sections { gap: 34px }
-.compact .sections { gap: 22px }
 .project-group > h2 { display: flex; align-items: center; gap: 10px }
 .project-link { font: inherit; letter-spacing: inherit; text-align: left; padding: 0; color: var(--foreground) }
 .cards { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)) }
@@ -266,9 +268,44 @@ aside nav .count { color: #fff; background: var(--danger); border-radius: 99px }
 .card > h2 { display: flex; align-items: center; gap: 9px }
 .card > h2 .icon { width: 20px; height: 20px; color: var(--brand) }
 .card dl, .visitors, .card > .command, .card > .plan, .offer { width: 100% }
-.card .options { background: var(--accent); padding: 3px; gap: 3px; border-radius: 10px }
-.options button { min-height: 30px; color: var(--muted-foreground) }
-.options button[aria-pressed="true"] { background: var(--background); color: var(--link); box-shadow: 0 1px 3px #ab341433 }
+/* Settings: one list for each subject, one row for each setting */
+.rows { border: 1px solid var(--line); border-radius: var(--radius); padding-inline: 18px }
+.rows > * { padding-block: 13px }
+.rows > * + * { border-top: 1px solid var(--line) }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px }
+.setting > .stack { gap: 1px }
+.stack.end { justify-items: end; text-align: right }
+.figure { font-variant-numeric: tabular-nums; font-weight: 600 }
+button.switch {
+  width: 42px; min-height: 24px; height: 24px; padding: 2px; border: 0; border-radius: 99px; justify-content: start; flex: none;
+  --lc-button-bg: var(--border); --lc-button-hover-bg: #c4bab1;
+}
+.switch::before { content: ""; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #21211f40 }
+.switch[aria-checked="true"] { --lc-button-bg: var(--primary); --lc-button-hover-bg: #b4340b }
+.switch[aria-checked="true"]::before { translate: 18px }
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px }
+.swatch { justify-content: start; min-height: 42px }
+.swatch[aria-pressed="true"] { --lc-button-bg: color-mix(in srgb, var(--tone) 15%, #fff); font-weight: 650 }
+.color-button { margin: -7px }
+
+/* What is open, and from where */
+.map { border: 1px solid var(--line); border-radius: var(--radius); padding-inline: 18px }
+.lane { --wire: var(--border); display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1fr) minmax(0, 1.25fr); gap: 0 56px; align-items: center; padding-block: 16px }
+.lane + .lane { border-top: 1px solid var(--line) }
+.lane.live { --wire: var(--brand) }
+.map-who, .map-entry { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0 }
+.map-entry { justify-content: space-between; flex-wrap: wrap; gap: 4px 12px }
+.map-who > .icon { width: 24px; height: 24px; color: var(--muted-foreground) }
+.live .map-who > .icon { color: var(--brand) }
+.lane .stack .muted { font-size: 12.5px }
+/* The wire to the next column moves while something is open. */
+.map-who::after, .map-entry::after {
+  content: ""; position: absolute; left: calc(100% + 8px); top: 50%; width: 40px; height: 2px;
+  background: repeating-linear-gradient(90deg, var(--wire) 0 5px, transparent 5px 10px);
+}
+.map-apps { display: grid; gap: 2px; min-width: 0 }
+.map-app { justify-content: start; width: 100%; gap: 11px; text-align: left }
+.map-app code { font-size: 12px; font-weight: 400; color: var(--muted-foreground) }
 .empty { align-items: center; justify-content: center; min-height: 320px; padding: 44px 22px; gap: 10px; text-align: center }
 .empty > .icon { width: 36px; height: 36px; color: var(--brand); stroke-width: 1.5; margin-bottom: 6px }
 .empty p { max-width: 420px }
@@ -291,7 +328,6 @@ aside nav .count { color: #fff; background: var(--danger); border-radius: 99px }
 .parcel:hover { border-color: color-mix(in srgb, var(--tone) 55%, #fff); box-shadow: 0 10px 26px -14px color-mix(in srgb, var(--tone) 55%, transparent) }
 .parcel-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 16px }
 .parcel .plot { width: 88px; height: 74px }
-.compact .parcel .plot { width: 62px; height: 52px }
 .parcel-name { display: grid; gap: 2px; min-width: 0 }
 /* The whole card opens the checkout. Links and buttons stay above it. */
 .parcel-open { position: static; justify-content: start; text-align: left; padding: 0; min-height: 0; font-size: 16px; font-weight: 650; letter-spacing: -.02em; line-height: 1.3; overflow: visible; color: var(--foreground); background: none }
@@ -403,7 +439,6 @@ button.address-action { width: fit-content; max-width: 100%; min-height: 30px; j
 .columns, .service-entry { display: grid; grid-template-columns: var(--columns); align-items: center; gap: 0 14px; border-bottom: 1px solid var(--line) }
 .columns { color: var(--muted-foreground); min-height: 40px; font-size: 12.5px }
 .service-entry { min-height: 54px; padding-block: 7px }
-.compact .service-entry { min-height: 44px; padding-block: 3px }
 .service-entry :is(.service, .service-head, .service-summary, details) { display: contents }
 .service-entry .project-link { display: flex; justify-content: start; gap: 10px; font-size: 14px; font-weight: 550 }
 .branch { gap: 7px; color: var(--muted-foreground) }
@@ -426,7 +461,6 @@ button.address-action { width: fit-content; max-width: 100%; min-height: 30px; j
 .visitor code { font-variant-numeric: tabular-nums }
 .visitor:has(.primary) { background: var(--brand-tint); border: 0; border-radius: 10px; padding: 14px; margin-bottom: 14px }
 .comparison { font-size: 22px; line-height: 1.3; font-weight: 600; letter-spacing: .06em; color: var(--foreground) }
-.paired-device { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; width: 100%; gap: 8px 14px; padding-top: 10px }
 .device-name { display: grid; gap: 4px; min-width: 0; font-size: 13px }
 .device-name code { font-weight: 600 }
 
@@ -504,7 +538,6 @@ dialog:has(.log-output) {
   /* Each thing moves the way it would in the hand. */
   aside button:hover > .icon, aside button:hover .mark { scale: 1.14 }
   aside button:hover > :is(.glyph-settings, .glyph-settings-current) { rotate: 60deg }
-  aside button:hover > .glyph-edge { rotate: 20deg }
   .mark { transition: scale .25s var(--ease) }
   #collapse:hover img { rotate: -8deg; scale: 1.08 }
   #collapse:hover .icon { translate: -3px 0; scale: 1 }
@@ -513,6 +546,9 @@ dialog:has(.log-output) {
   .parcel:hover { translate: 0 -2px }
   .parcel:hover .building:not(.idle) { translate: 0 -4px }
   .building:nth-child(odd) { transition-delay: .04s }
+  .switch::before { transition: translate .2s var(--ease) }
+  .live :is(.map-who, .map-entry)::after { animation: flow .8s linear infinite }
+  @keyframes flow { to { background-position: 10px 0 } }
   .badge.busy .icon, .building.busy { animation: waiting 1.4s ease-in-out infinite alternate }
   @keyframes waiting { to { opacity: .45 } }
   #notice:not(:empty) { transition: opacity .2s, translate .25s var(--ease) }
@@ -565,8 +601,14 @@ dialog:has(.log-output) {
 }
 @media (max-width: 735px) {
   :root { --action: 44px; --gap: 12px }
-  aside button, #crumbs button, .tabs button, .filters button, .service button, .options button { min-height: 44px }
+  aside button, #crumbs button, .tabs button, .filters button, .service button { min-height: 44px }
   #toolbar { grid-template-columns: minmax(0, 1fr) }
+  .setting { grid-template-columns: minmax(0, 1fr) }
+  .setting:has(> .switch, > .figure, > .badge) { grid-template-columns: minmax(0, 1fr) auto }
+  .stack.end { justify-items: start; text-align: left }
+  .lane { grid-template-columns: minmax(0, 1fr); gap: 10px; padding-block: 16px }
+  .map-who::after, .map-entry::after { display: none }
+  .map-entry, .map-apps { margin-left: 36px }
   .filters { gap: 0; justify-content: space-between }
   .filters button { padding-inline: 8px }
   .search input { height: 44px; font-size: 16px; padding-right: 12px }

@@ -9,10 +9,8 @@
   delete window.parcelaTicket;
 
   const $ = selector => document.querySelector(selector);
-  const tones = 5;
-  const intros = {
-    access: 'Open your apps from your phone or another computer, and choose who else can.'
-  };
+  // The owner can give a project any of these. style.css has the values.
+  const tones = ['Orange', 'Teal', 'Blue', 'Violet', 'Pink', 'Gold', 'Green', 'Slate'];
   const views = {
     projects: 'Projects',
     services: 'Services',
@@ -237,7 +235,6 @@
       $('#gate').hidden = true;
       $('#dashboard').hidden = false;
       if (render) {
-        document.body.classList.toggle('compact', state.preferences.compact);
         syncLogs?.();
         sidebar();
         if (first) navigate(view);
@@ -339,7 +336,7 @@
     issues.hidden = !total;
     issues.setAttribute('aria-label', noun(total, 'issue'));
     const shortcuts = $('#shortcuts');
-    const focused = shortcuts.querySelector(':focus')?.dataset.project;
+    const focused = shortcuts.querySelector(':focus')?.dataset;
     shortcuts.replaceChildren(element('h2', '', 'Your projects'));
     for (const [id, items] of byProject(state.workspaces)) {
       const name = clean(id);
@@ -351,17 +348,19 @@
       link.dataset.project = id;
       link.setAttribute('aria-label', 'View ' + name + ' · ' + noun(items.length, 'checkout'));
       shortcuts.append(link);
-      if (focused === id) link.focus({ preventScroll: true });
+      if (focused?.project === id) link.focus({ preventScroll: true });
     }
-    shortcuts.hidden = !state.workspaces.length;
+    const add = button('', () => addCheckout(), { glyph: 'plus', variant: 'row', classes: 'add', key: 'add-checkout' });
+    add.append(text('Add checkout', 'nav-name'));
+    add.setAttribute('aria-haspopup', 'dialog');
+    shortcuts.append(add);
+    if (focused?.key === 'add-checkout') add.focus({ preventScroll: true });
+    shortcuts.firstChild.hidden = !state.workspaces.length;
+    shortcuts.hidden = false;
     markCurrent();
-    const { account, health } = state;
-    const edge = button('', () => navigate('settings'), { variant: 'row', classes: 'edge', glyph: 'edge' });
-    edge.classList.toggle('down', health.edge !== 'connected');
-    edge.append(element('span', 'nav-name', 'HTTPS edge ', code(`:${health.port}`)));
-    edge.setAttribute('aria-label', 'HTTPS edge · ' + label(health.edge) + ' · Port ' + health.port);
+    const { account } = state;
     const logout = button('Sign out', signOut, { glyph: 'logout', only: true, variant: 'ghost' });
-    $('#identity').replaceChildren(edge,
+    $('#identity').replaceChildren(
       div('profile', text(account.alias.slice(0, 2).toUpperCase(), 'avatar'),
         div('stack', element('strong', '', account.alias), text(privateDevice ? account.login + ' on ' + location.hostname : `${account.login} · UID ${account.uid}`, 'muted')), logout));
   }
@@ -452,23 +451,18 @@
     const firstPage = !heading.hasChildNodes();
     // A page keeps the icon and color it has in the sidebar.
     heading.replaceChildren(ws ? '' : project ? projectMark(project) : icon(view === 'pulls' ? view : view + '-current'), title);
-    const intro = $('#intro');
-    intro.textContent = project ? '' : intros[view] || '';
-    intro.hidden = !intro.textContent;
+    // The menu already names a section. Only a checkout shows its title.
+    heading.classList.toggle('unseen', !ws);
     breadcrumbs(ws);
     const actions = $('#actions');
     actions.replaceChildren(button('Refresh', event => {
       move(event.currentTarget.querySelector('.icon'), { rotate: ['0deg', '360deg'] }, { duration: 600 });
       refresh('manual');
     }, { glyph: 'refresh', only: true, variant: 'ghost' }));
-    if (view === 'projects' && !ws) {
-      const add = button('Add checkout', () => addCheckout(), { glyph: 'plus', variant: 'primary', key: 'add-checkout' });
-      add.setAttribute('aria-haspopup', 'dialog');
-      actions.append(add);
-    }
     const toolbar = $('#toolbar');
     toolbar.hidden = true;
     toolbar.replaceChildren();
+    $('.page-title').classList.toggle('bare', !ws && !['projects', 'services'].includes(view));
     if ((view === 'projects' && !ws) || view === 'services') {
       const search = searchField(view === 'services' ? 'Find a service or checkout' : 'Find a checkout or URL');
       search.id = 'search';
@@ -497,14 +491,14 @@
   function breadcrumbs(ws) {
     const crumbs = $('#crumbs');
     crumbs.replaceChildren();
-    crumbs.hidden = !project;
-    if (!project) return;
+    crumbs.hidden = !ws;
+    if (!ws) return;
     // Return to the list as it was, with its search and scroll position.
     const from = routes[step - 1];
     const list = from && !from.project ? from.view : 'projects';
     const crumb = (title, open) => button(title, open, { variant: 'ghost', classes: 'crumb' });
     crumbs.append(crumb(views[list], () => from && !from.project ? history.back() : navigate('projects')));
-    if (ws) crumbs.append(text('/', 'muted'), crumb(clean(project), () => navigate('projects', { project })));
+    crumbs.append(text('/', 'muted'), crumb(clean(project), () => navigate('projects', { project })));
   }
 
   function setFilters(entries) {
@@ -605,13 +599,41 @@
   // A project has one color everywhere: its cube, its cards and its buildings.
   // Two projects share a color only when there are more projects than colors.
   function projectTone(id) {
+    const { colors } = state.preferences;
+    if (Object.hasOwn(colors, id)) return 'tone-' + colors[id];
+    // Without a choice, give each project a different one of the first five.
+    const common = 5;
     const used = new Map();
     for (const name of Array.from(byProject(state.workspaces).keys()).sort()) {
-      let tone = Math.abs(Array.from(name).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0) % tones);
-      while (used.size < tones && Array.from(used.values()).includes(tone)) tone = (tone + 1) % tones;
+      let tone = Math.abs(Array.from(name).reduce((n, c) => n * 31 + c.codePointAt(0) | 0, 0) % common);
+      while (used.size < common && Array.from(used.values()).includes(tone)) tone = (tone + 1) % common;
       used.set(name, tone);
     }
     return 'tone-' + (used.get(id) ?? 0);
+  }
+
+  function colorButton(id) {
+    const mark = button('Change color of ' + clean(id), () => chooseColor(id), { variant: 'ghost', only: true, key: 'color-' + id });
+    mark.classList.add('color-button');
+    mark.setAttribute('aria-haspopup', 'dialog');
+    mark.prepend(projectMark(id));
+    return mark;
+  }
+
+  function chooseColor(id) {
+    openDialog('Color of ' + clean(id));
+    const swatches = div('swatches');
+    swatches.setAttribute('role', 'group');
+    swatches.setAttribute('aria-label', 'Colors');
+    tones.forEach((name, tone) => {
+      const swatch = button('', () => save('/preferences',
+        { ...state.preferences, colors: { ...state.preferences.colors, [id]: tone } }, 'Color saved'), { variant: 'row', classes: 'swatch' });
+      swatch.classList.add('tone-' + tone);
+      swatch.append(element('span', 'mark', icon('project')), name);
+      swatch.setAttribute('aria-pressed', String(projectTone(id) === 'tone-' + tone));
+      swatches.append(swatch);
+    });
+    panel.append(swatches);
   }
 
   function projectMark(id) {
@@ -755,6 +777,7 @@
         link.addEventListener('click', () => offer.click());
       }
       return [reach(glyph, title, div('reach-state', link, text(link ? 'Not shared yet. ' + hint : hint, 'muted'),
+        id === 'tailnet' && state.preferences.share_on_start ? text('Shared once each time the app starts.', 'muted') : null,
         offer ? button ? null : offer : text('Start this checkout to share it.', 'muted')), button ? offer : null)];
     });
   }
@@ -765,7 +788,8 @@
     const status = shareState(share);
     const link = sharedApp(ws, share, true);
     const short = link && shortApp(share);
-    const main = div('reach-state', link, short, link ? text('Ends: ' + shareEnd(share), 'muted')
+    // The advice refers to this name even when it cannot be opened.
+    const main = div('reach-state', link || (needsAttention(share) ? code(clean(share.url)) : null), short, link ? text('Ends: ' + shareEnd(share), 'muted')
       : needsAttention(share) ? null : text(status === 'published' ? 'The edge has not reported a valid link.' : shareAdvice(share), 'muted'));
     const nodes = [reach(glyph, title, main, status === 'published' ? null : badge(status),
       link ? copyButton('Copy link', new URL(link.href).origin, 'Link copied', 'copy-share-' + share.id, true) : null, endSharing(ws, share))];
@@ -896,7 +920,7 @@
         free.setAttribute('aria-haspopup', 'dialog');
         plots.append(free);
       }
-      const title = element('h2', '', projectMark(id),
+      const title = element('h2', '', colorButton(id),
         button(clean(id), () => navigate('projects', { project: id }), { variant: 'ghost', classes: 'project-link', key: 'project-' + id }));
       body.append(element('section', 'project-group', project ? null : title, plots));
     }
@@ -910,7 +934,7 @@
       div('attention-row', icon('issues'), div('', element('strong', '', title), element('p', '', problem)), div('actions', ...actions)));
     if (state.health.edge !== 'connected' && !project) {
       row('HTTPS edge unavailable', 'Your user service cannot confirm its connection to the HTTPS edge.',
-        button('View settings', () => navigate('settings'), { key: 'issue-edge' }));
+        button('View sharing', () => navigate('access'), { key: 'issue-edge' }));
     }
     for (const ws of state.workspaces) {
       if (!hasIssue(ws) || (project && ws.project !== project)) continue;
@@ -1610,7 +1634,10 @@
 
   function shareAdvice(share) {
     if (shareState(share) === 'expired') return 'This address has expired. Review access before sharing again.';
-    if (renewalPending(share)) return 'The current certificate remains valid. Ask the administrator to check the replacement certificate and key before expiry.';
+    if (renewalPending(share)) {
+      return 'The current certificate works until ' + expiry(share.certificate.expires_at) +
+        '. Ask the administrator to check the replacement certificate and key before then.';
+    }
     switch (share.state) {
       case 'announcing': return 'Waiting for the local network to confirm this name.';
       case 'verifying': return 'Checking the device, route and certificate. Wait for publication before sending the link.';
@@ -1683,54 +1710,75 @@
     const certificate = remote.certificate;
     const status = badge(certificate?.state || 'unavailable');
     if (certificate?.state === 'renewal_pending') status.classList.add('busy');
-    const dashboard = section('Private dashboard', fields({
-      Hostname: code(clean(remote.hostname)),
-      Connection: badge(remote.ready ? 'ready' : 'unavailable'),
-      Certificate: status,
-      ...(certificate?.expires_at ? { Expires: expiry(certificate.expires_at) } : {})
-    }));
-    if (remote.ready) {
-      dashboard.append(element('h3', '', 'Pair a browser'),
-        note('Run this command on the host, locally or over SSH. Open its one-use link in the browser you want to pair. Check the device and comparison code before approving.'),
-        code('parcela ui --pair'));
-    } else {
-      dashboard.append(note({
-        edge_unavailable: 'The HTTPS edge is unavailable. Run parcela doctor on the host.',
-        private_device_unavailable: 'The embedded Tailscale device is offline. Check its connection.',
-        private_agent_unavailable: 'Your user service is waiting for a private connection.',
-        certificate_unavailable: 'The certificate cannot be verified. Check its renewal on the host.'
-      }[remote.reason] || 'Check private access with parcela doctor on the host.'));
-    }
-
-    const devices = section('Paired devices');
+    const rows = [setting('Private address', remote.ready ? 'Opens this dashboard from a paired browser.' : ({
+      edge_unavailable: 'The HTTPS edge is unavailable. Run parcela doctor on the host.',
+      private_device_unavailable: 'The embedded Tailscale device is offline. Check its connection.',
+      private_agent_unavailable: 'Your user service is waiting for a private connection.',
+      certificate_unavailable: 'The certificate cannot be verified. Check its renewal on the host.'
+    }[remote.reason] || 'Check private access with parcela doctor on the host.'),
+    div('stack end', code(clean(remote.hostname)), div('actions', remote.ready && certificate?.state === 'ready' ? null
+      : badge(remote.ready ? 'ready' : 'unavailable'), status)))];
     if (!Array.isArray(remote.devices)) {
-      devices.append(note('Device records are unavailable. Refresh after the account reconnects.'));
+      rows.push(note('Device records are unavailable. Refresh after the account reconnects.'));
     } else if (!remote.devices.length) {
-      devices.append(note('No devices are paired with your account.'));
+      rows.push(note('No devices are paired with your account.'));
     } else {
-      devices.append(note('Approval applies only to the paired browser on each device.'));
       for (const device of remote.devices) {
-        const row = div('paired-device',
+        const row = div('setting',
           div('device-name', code(clean(device.node)), text('Tailscale user ' + clean(device.user), 'muted')),
           div('actions', deviceStatus(device), button('Revoke', () => reviewDevice(device),
             { variant: 'danger', key: 'revoke-' + device.node })));
         row.setAttribute('role', 'group');
         row.setAttribute('aria-label', 'Device ' + clean(device.node));
-        devices.append(row);
+        rows.push(row);
       }
     }
-    return [dashboard, devices];
+    if (remote.ready) rows.push(setting('Pair another browser', 'Run this on the host, then open its one-use link in that browser.', code('parcela ui --pair')));
+    return rows;
+  }
+
+  // Three ways in, each with who can use it, what answers and what it opens.
+  function connections() {
+    const { health, capabilities } = state;
+    const running = state.workspaces.filter(hasLiveRun).flatMap(ws => endpoints(ws).map(ep => ({ ws, ep })));
+    const shared = state.workspaces.flatMap(ws => currentGrants(ws).map(share => ({ ws, share })));
+    const app = (ws, service, url) => {
+      const item = button('', () => openCheckout(ws), { variant: 'row', classes: 'map-app', key: 'map-' + url });
+      item.append(projectMark(ws.project), div('stack', element('strong', '', clean(ws.name) + ' · ' + clean(service)),
+        code(clean(url.replace('https://', '')))));
+      return item;
+    };
+    const lane = (glyph, who, people, entry, status, details, apps, none) => {
+      const row = div('lane', div('map-who', icon(glyph), div('stack', element('strong', '', who), text(people, 'muted'))),
+        div('map-entry', div('stack', element('strong', '', entry), ...details.filter(Boolean).map(line => text(line, 'muted'))), status),
+        div('map-apps', ...(apps.length ? apps : [text(none, 'muted')])));
+      row.classList.toggle('live', apps.length > 0);
+      return row;
+    };
+    const local = running.filter(({ ep }) => publishedOnHost(ep) && ep.url);
+    const on = audience => shared.filter(({ share }) => share.audience === audience && shareState(share) === 'published');
+    const remote = health.remote_dashboard;
+    const names = health.tailnet_zone ? 'Your domain: *.' + clean(health.tailnet_zone)
+      : Array.isArray(health.service_approvals) ? noun(health.service_approvals.length, 'app') + ' approved in Tailscale' : null;
+    return div('map',
+      lane('monitor', privateDevice ? 'The host' : 'This computer', 'Anyone signed in to it', 'HTTPS edge', badge(health.edge),
+        ['localhost, port ' + health.port], local.map(({ ws, ep }) => app(ws, ep.service, ep.url)), 'No web service is running.'),
+      capabilities.tailnet
+        ? lane('devices', 'Your Tailscale devices', Array.isArray(remote?.devices) ? noun(remote.devices.length, 'browser') + ' paired with this dashboard' : 'Approved one browser at a time',
+          'Tailscale device', remote ? badge(remote.ready ? 'ready' : 'unavailable') : null,
+          [clean(health.tailnet_device || remote?.hostname || ''), names], on('tailnet').map(({ ws, share }) => app(ws, share.service, share.url)), 'Nothing shared.')
+        : lane('devices', 'Your Tailscale devices', 'Off', 'Not set up', null, ['The administrator can enable it'], [], 'Nothing shared.'),
+      capabilities.lan
+        ? lane('wifi', 'Your local network', 'Approved one browser at a time', clean(health.lan?.interface || 'Private network'), null, [clean(health.lan?.address || '')],
+          on('lan').map(({ ws, share }) => app(ws, share.service, share.url)), 'Nothing shared.')
+        : lane('wifi', 'Your local network', 'Off', 'Not set up', null, ['The administrator can enable it'], [], 'Nothing shared.'));
   }
 
   function access() {
-    if (!state.capabilities.lan && !state.capabilities.tailnet && !state.workspaces.some(ws => currentGrants(ws).length)) {
-      return empty('Your apps stay on this machine', 'This account has no LAN or tailnet publishing permission. Ask the administrator to enable sharing.',
-        null, 'monitor');
-    }
     const shared = state.workspaces.flatMap(ws => currentGrants(ws).map(share => ({ ws, share })));
     const offers = state.workspaces.filter(hasLiveRun).flatMap(ws => endpoints(ws).filter(ep => !grantsFor(ws, ep).length)
       .map(ep => ({ ws, ep, controls: serviceControls(ws, ep) }))).filter(({ controls }) => controls.childElementCount);
-    const body = div('sections');
+    const body = div('sections', element('section', 'settings-group', element('h2', '', 'What can be opened, and from where'), connections()));
     if (shared.length) {
       body.append(element('section', 'settings-group', element('h2', '', 'Shared now'),
         div('cards', ...shared.map(({ ws, share }) => grantCard(ws, share)))));
@@ -1739,14 +1787,20 @@
       body.append(element('section', 'settings-group', element('h2', '', 'Ready to share'), div('reach offers',
         ...offers.map(({ ws, ep, controls }) => div('address', projectMark(ws.project), div('reach-name',
           element('strong', '', clean(ws.name) + ' · ' + clean(ep.service)), text('Only on the host for now', 'muted')), controls)))));
-    } else if (!shared.length) {
-      body.append(empty('Nothing to share yet', 'Start a checkout with a web service. You can then share it from here.',
-        button('View projects', () => navigate('projects'), { glyph: 'projects', variant: 'primary' }), 'access'));
     }
-    body.append(element('section', 'settings-group', element('h2', '', 'How sharing works'), element('ol', 'how',
-      element('li', '', element('strong', '', 'Share a service'), note('It gets one private link. Everything else stays closed.')),
-      element('li', '', element('strong', '', 'Open the link on the other device'), note('That browser shows a code and waits for you.')),
-      element('li', '', element('strong', '', 'Approve it here'), note('Check that both codes match. Each browser is approved once per share.')))));
+    if (state.capabilities.tailnet) {
+      body.append(settingsGroup('How apps are shared',
+        setting('Share apps on Tailscale when they start', 'Otherwise each app starts private and you share it yourself.', shareOnStart()),
+        state.health.tailnet_zone
+          ? setting('Your domain', 'Every app gets a name under it. No approval in Tailscale is needed.', code('*.' + clean(state.health.tailnet_zone)))
+          : setting('Your domain', 'Without one, a Tailscale administrator approves each app. With one, no app needs that. Set it during installation.', text('None', 'muted'))));
+    }
+    if (state.capabilities.tailnet || state.capabilities.lan) {
+      body.append(element('section', 'settings-group', element('h2', '', 'How sharing works'), element('ol', 'how',
+        element('li', '', element('strong', '', 'Share a service'), note('It gets one private link. Everything else stays closed.')),
+        element('li', '', element('strong', '', 'Open the link on the other device'), note('That browser shows a code and waits for you.')),
+        element('li', '', element('strong', '', 'Approve it here'), note('Check that both codes match. Each browser is approved once per share.')))));
+    }
     return body;
   }
 
@@ -1870,16 +1924,33 @@
     return noun(Math.floor(s / 3600), 'hour') + ' ago';
   }
 
-  function preference(name, values) {
-    const group = div('options');
-    for (const [title, value] of values) {
-      const option = button(title, () => {
-        if (value !== state.preferences[name]) save('/preferences', { ...state.preferences, [name]: value }, 'Preferences saved');
-      }, { key: name + '-' + value, variant: 'ghost' });
-      option.setAttribute('aria-pressed', String(value === state.preferences[name]));
-      group.append(option);
-    }
-    return group;
+  // One setting: what it does on the left, its control on the right.
+  function setting(title, description, control) {
+    return div('setting', div('stack', element('strong', '', title), description && text(description, 'muted')), control);
+  }
+
+  function settingsGroup(title, ...rows) {
+    return element('section', 'settings-group', element('h2', '', title), div('rows', ...rows.filter(Boolean)));
+  }
+
+  // Standing consent covers every project, so turning it on needs a review.
+  // Turning it off takes effect at once and leaves current shares alone.
+  function shareOnStart() {
+    const on = state.preferences.share_on_start;
+    const change = () => save('/preferences', { ...state.preferences, share_on_start: !on },
+      on ? 'Apps now start private' : 'Apps are shared when they start');
+    const toggle = button('', () => {
+      if (on) return change();
+      openDialog('Share every app on Tailscale?');
+      panel.append(note('Each web service you run gets its Tailscale link when it starts, including the ones running now.'),
+        note('A new browser still has to ask, and you approve it here. If you end a share, it stays ended until the next start.'));
+      footer.append(button('Share when apps start', change, { variant: 'primary' }));
+    }, { variant: 'ghost', key: 'share-on-start' });
+    toggle.classList.add('switch');
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', String(on));
+    toggle.setAttribute('aria-label', 'Share apps on Tailscale when they start');
+    return toggle;
   }
 
   function settings() {
@@ -1888,10 +1959,8 @@
     renewalTime.id = 'renewal';
     const trust = health.trusted === true ? 'Trusted' : health.trusted === false ? 'Not trusted' : 'Unknown';
     const expiry = time => time ? new Date(time * 1000).toLocaleString() : 'Unknown';
-    const quota = (key, limit) => `${health.usage?.[key] ?? 'Unknown'} / ${limit}`;
+    const quota = (key, limit) => text(`${health.usage?.[key] ?? 'Unknown'} / ${limit}`, 'figure');
     const personal = health.account_settings;
-    const invalid = personal?.status === 'invalid';
-    const full = personal?.personal_limit != null && personal.reserved_runs >= personal.personal_limit;
     const certificate = health.dashboard_certificate;
     const issuer = health.issuer === 'reachable' ? 'connected' : health.issuer;
     const issuerNote = {
@@ -1899,64 +1968,53 @@
       certificate_invalid: 'Ask the administrator to check the system clock and issuer certificate.',
       unknown: 'Run parcela doctor in a terminal to check the edge and issuer.'
     }[issuer];
-    const group = (title, ...cards) => element('section', 'settings-group', element('h2', '', title), div('cards', ...cards.filter(Boolean)));
+    const defaults = [];
+    if (personal && personal.status !== 'default') {
+      const full = personal.personal_limit != null && personal.reserved_runs >= personal.personal_limit;
+      const broken = { invalid: 'Fix the account file before starting new runs.', unavailable: 'Cannot read account settings.' }[personal.status];
+      if (broken) defaults.push(setting('Account file', broken, code(clean(personal.path))));
+      else {
+        if (personal.personal_limit != null) {
+          defaults.push(setting('Personal run slots', full ? 'All personal slots are reserved. Check pending, active and closing runs.' : 'Your own limit, from ' + clean(personal.path) + '.',
+            text(`${personal.reserved_runs ?? 'Unknown'} / ${personal.personal_limit}`, 'figure')));
+        }
+        defaults.push(setting('New checkout data', 'Checkouts you already have keep their data where it is.', text(dataLocation(personal.data_location))));
+      }
+    }
+    const technical = more('technical', 'Technical details');
+    technical.append(fields({
+      'User ID': account.uid,
+      'User service PID': code(health.agent_pid),
+      'User service version': health.version,
+      'Edge version': health.edge_version,
+      'Issuer version': health.issuer_version,
+      Protocol: health.protocol,
+      'Policy revision': health.revision,
+      'Last renewal': renewalTime,
+      'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
+      'App streams': `${health.usage?.streams ?? 'Unknown'} / ${health.streams}`,
+      'Dashboard streams': `${health.usage?.control_streams ?? 'Unknown'} / ${health.control_streams}`,
+      'Dashboard certificate expires': expiry(certificate?.expires_at),
+      'Issuer expires': expiry(health.issuer_expires_at),
+      'Root CA expires': expiry(health.expires_at),
+      'Root SHA-256': health.trust_fingerprint ? code(health.trust_fingerprint) : null
+    }), note('Compare the root fingerprint with parcela doctor in your terminal.'));
     const remote = health.remote_dashboard;
-    return div('sections', group('Browsers',
-      section('This browser',
-        fields({ Dashboard: appLink(location.origin, 'open-dashboard', location.host), Access: privateDevice ? 'Private device session' : 'Local management session' }),
-        note(privateDevice ? 'Signing out pauses automatic sign-in in this browser. Choose Open dashboard to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
-        button('Sign out', signOut, { glyph: 'logout' })),
-      ...(remote ? privateDashboard(remote) : [])),
-    group('Account',
-      section('Identity', fields({
-        Alias: account.alias, Login: account.login, 'User ID': account.uid, 'User service PID': code(health.agent_pid)
-      }), element('h3', '', 'Density'), preference('compact', [['Comfortable', false], ['Compact', true]])),
-      section('Account quotas', fields({
-        'Active runs': quota('runs', health.max_runs),
-        'Reserved names': quota('names', health.max_names),
-        'App streams': quota('streams', health.streams),
-        'Dashboard streams': quota('control_streams', health.control_streams)
-      }), note(health.usage
-        ? 'Each checkout lists the names kept by earlier launches. Dashboard controls have separate capacity.'
-        : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.'),
-      health.usage?.runs >= health.max_runs ? note('Stop a run before starting another.') : null),
-      personal && personal.status !== 'default' ? section('Account defaults',
-        code(clean(personal.path)),
-        invalid ? note('Fix the account file before starting new runs.') :
-          personal.status === 'unavailable' ? note('Cannot read account settings.') : fields({
-            'New checkout data': dataLocation(personal.data_location),
-            ...(personal.personal_limit != null ? {
-              'Personal run slots': `${personal.reserved_runs ?? 'Unknown'} / ${personal.personal_limit}`
-            } : {})
-          }),
-        full ? note('All personal slots are reserved. Check pending, active and closing runs.') : null,
-        note('Registered workspaces keep their original data location.')) : null),
-    group('Machine',
-      section('Health', fields({
-        'HTTPS edge': badge(health.edge),
-        'Certificate issuer': badge(issuer),
-        'Last renewal': renewalTime,
-        'User service version': health.version,
-        'Edge version': health.edge_version,
-        'Issuer version': health.issuer_version,
-        Protocol: health.protocol
-      }), issuerNote ? note(issuerNote) : null, ...(health.warnings || []).map(note)),
-      section('Machine policy', fields({
-        Revision: health.revision,
-        Listener: `Loopback · HTTPS ${health.port}`,
-        'Backend ports': health.backend ? `${health.backend.first}–${health.backend.last}` : null,
-        Sharing: [health.lan && 'Private LAN · ' + clean(health.lan.interface) + ' · ' + clean(health.lan.address),
-          health.tailnet_apps && 'Tailnet · ' + clean(health.tailnet_apps)].filter(Boolean).join(', ') || 'Unavailable',
-        'Remote dashboard': health.remote_dashboard?.ready ? badge('ready') : 'Unavailable'
-      }), note('Only the installation administrator can change machine policy.')),
-      section('Certificates', fields({
-        Dashboard: badge(certificate?.state),
-        'Dashboard expires': expiry(certificate?.expires_at),
-        'Issuer expires': expiry(health.issuer_expires_at),
-        'System trust': trust,
-        'Root CA expires': expiry(health.expires_at),
-        'Root SHA-256': health.trust_fingerprint ? code(health.trust_fingerprint) : null
-      }), note('Browsers may use a separate trust store. Compare this fingerprint with parcela doctor in your terminal.'))));
+    return div('sections',
+      settingsGroup('Browsers',
+        setting('This browser', privateDevice ? 'Signing out pauses automatic sign-in here.' : 'To sign in again, run parcela ui on this computer.',
+          button('Sign out', signOut, { glyph: 'logout' })),
+        ...(remote ? privateDashboard(remote) : [])),
+      settingsGroup('Usage',
+        setting('Active runs', health.usage?.runs >= health.max_runs ? 'Stop a run before starting another.' : 'Checkouts running at the same time.', quota('runs', health.max_runs)),
+        setting('Reserved names', health.usage ? 'Every address a checkout has had, including stopped ones.' : 'Usage is unavailable. Run parcela doctor to check the edge and its registry.', quota('names', health.max_names)),
+        ...defaults),
+      settingsGroup('This machine',
+        setting('HTTPS edge', 'Answers on localhost, port ' + health.port + '. The administrator chooses the port during installation.', badge(health.edge)),
+        setting('Certificate issuer', issuerNote || 'Signs the local certificates.', badge(issuer)),
+        setting('Dashboard certificate', 'Renews by itself.', badge(certificate?.state)),
+        setting('System trust', 'Browsers may use their own list of trusted certificates.', text(trust)),
+        ...(health.warnings || []).map(note), technical));
   }
 
 
@@ -2005,7 +2063,7 @@
     revision++;
     const confirmation = dialog.open;
     const submit = dialog.querySelector('button:focus');
-    const buttons = confirmation ? dialog.querySelectorAll('button, input') : document.querySelectorAll('.options button');
+    const buttons = confirmation ? dialog.querySelectorAll('button, input') : document.querySelectorAll('.switch');
     for (const node of buttons) node.disabled = true;
     if (confirmation) {
       $('#failure').hidden = true;

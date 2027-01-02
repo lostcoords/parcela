@@ -356,6 +356,8 @@ fn details(
         .filter(|t| t.apps.contains(&account.id))
     {
         out["tailnet_apps"] = json!(t.names);
+        out["tailnet_device"] = json!(t.device.fqdn);
+        out["tailnet_zone"] = json!(t.zones.get(&account.id).map(|zone| &zone.suffix));
         if t.names == crate::machine::policy::Naming::Services {
             out["service_host"] = json!(t.device.node);
             out["service_approvals"] = json!(

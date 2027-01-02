@@ -251,7 +251,7 @@ under their checkout without a link. Search by name, service, address,
 port, path, workspace or run ID. Reveal the matching service even when
 another one is the default. Put visitor approvals and revocation in
 the checkout's **Services** tab beside the shared link, and list every
-grant under **Sharing**. Show **Pull requests** only for a configured, read-only
+grant under **Sharing**, below a map of what each network can open. Show **Pull requests** only for a configured, read-only
 inbox. List problems from every project first, under **Needs attention**.
 
 Show the exact URL and publication state beside the service. Use
@@ -263,7 +263,7 @@ link it.
 Link only to current, explicitly shared apps the browser can reach
 privately. Never infer second-device verification from publication.
 
-**Settings** shows read-only machine policy and editable personal preferences. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Needs attention** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
+**Settings** shows read-only machine policy. Personal preferences are a color for each project, on **Projects**, and sharing on start, under **Sharing**. The dashboard never prompts for root. A compact health panel shows service and agent versions, trust fingerprint, certificate expiry, last successful lease renewal and quota usage. **Needs attention** offers safe actions based on evidence such as resume, inspect logs or complete an interrupted stop. Unknown ownership never becomes a one-click destructive action.
 
 Forward app HTML unchanged in the first native milestone. Add the read-only widget separately once injection, CSP and streaming tests pass. Local views can show service status and an ordinary link to the reserved dashboard, with no ticket, return URL or bearer in the link. Exclude logs, start, stop, approval and environment contents. Shared visitors get no dashboard link. Suppress the widget for review, third-party frames and authenticated control pages. Keep app CSP and unsupported response bodies intact.
 

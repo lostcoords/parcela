@@ -107,6 +107,7 @@ pub struct Agent {
     status_reads: tokio::sync::Mutex<Scans>,
     settings_read: Arc<tokio::sync::Mutex<()>>,
     publications: tokio::sync::Mutex<()>,
+    standing: Arc<tokio::sync::Mutex<()>>,
     dashboard_handle: Uuid,
     browser: dashboard::Browser,
     #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
@@ -127,6 +128,7 @@ impl Agent {
             status_reads: tokio::sync::Mutex::default(),
             settings_read: Arc::default(),
             publications: tokio::sync::Mutex::default(),
+            standing: Arc::default(),
             dashboard_handle: Uuid::new_v4(),
             browser: dashboard::Browser::default(),
             #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
@@ -382,6 +384,7 @@ impl Agent {
                 }
                 Ok(()) => {}
             }
+            self.share_on_start();
         }
     }
 

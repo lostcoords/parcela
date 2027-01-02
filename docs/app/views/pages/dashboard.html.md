@@ -24,7 +24,7 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 ## Find your checkout
 
-**Projects** shows each checkout as a plot of land with one building per service. Tall buildings are running, and dashed outlines are stopped. Each project has its own color. Anything that needs a decision is listed first, under **Needs attention**.
+**Projects** shows each checkout as a plot of land with one building per service. Tall buildings are running, and dashed outlines are stopped. Each project has its own color. Click its icon to choose another. Anything that needs a decision is listed first, under **Needs attention**.
 
 Choose a checkout to open its page.
 
@@ -45,11 +45,12 @@ To find a stopped checkout or an inactive address, search **Projects** by direct
 | You want to | Where to look |
 | --- | --- |
 | Open a local app | On the host, choose a linked port in **Services** to open the verified local HTTPS URL in a new tab. |
-| Find a checkout you haven't registered | In **Projects**, choose **Add checkout**. Select a source in the same repository and choose **Browse checkouts**. |
+| Find a checkout you haven't registered | In the menu, choose **Add checkout**. Select a source in the same repository and choose **Browse checkouts**. |
 | Match a run to your terminal | Open the checkout's **Details** tab for the workspace and run IDs. |
 | Find the first failure | Under **Needs attention**, choose **Inspect**. Check **Logs** for that service. |
 | Check an access request | In **Sharing**, compare the code with the person who asked to connect. |
-| Check the HTTPS port or CA fingerprint | **Settings** shows machine policy and your account limits. |
+| See what other devices can open | **Sharing** starts with a map of each network, what answers on it and the apps it opens. |
+| Check the HTTPS port or CA fingerprint | In **Settings**, look under **This machine**. The fingerprint is in **Technical details**. |
 
 ## Add a checkout
 
@@ -87,7 +88,7 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 ## Share a service
 
-A new app opens only on the host. To use it on your phone or show it to someone, open the running checkout and choose **Share on Tailscale** or **Share on LAN** beside the service. You'll see the networks your administrator enabled. Review the address, audience and duration. The link then appears in the same row. **Sharing** in the menu lists everything you share and everything you can. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
+A new app opens only on the host. To use it on your phone or show it to someone, open the running checkout and choose **Share on Tailscale** or **Share on LAN** beside the service. You'll see the networks your administrator enabled. Review the address, audience and duration. The link then appears in the same row. **Sharing** in the menu maps what each network can open. There you can also share every app when it starts. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
 
 ## Stop or retire
 

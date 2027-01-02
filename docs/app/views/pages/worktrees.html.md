@@ -13,7 +13,7 @@ parcela status --worktrees
 
 The first command shows what the project would run. The second lists the checkouts Git or jj knows about and any matching registrations. It doesn't start your user service, register a directory or snapshot working changes.
 
-In the [dashboard](/docs/dashboard), choose **Add checkout** on **Projects**. Select a source folder in the same repository and choose **Browse checkouts**.
+In the [dashboard](/docs/dashboard), choose **Add checkout** in the menu. Select a source folder in the same repository and choose **Browse checkouts**.
 
 You can register a checkout in a local or paired browser. Check the full path and revision before choosing **Register checkout**. Registration leaves the checkout stopped.
 

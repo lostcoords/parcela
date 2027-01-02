@@ -1,17 +1,23 @@
 //! Only the authenticated account CLI or a confirmed dashboard operation
 //! can ask the edge to share. A launch merely reserves possible origins.
+//! The owner can leave standing consent in the dashboard, which shares each
+//! service once per run through the same checks.
 use super::{
-    Agent, Catalog, Item, Launch, Phase, Report, Target, catalog, dashboard::Stamp, owner,
+    Agent, Catalog, Item, Launch, Phase, Report, Target, catalog,
+    dashboard::{Preferences, Stamp},
+    owner,
 };
 use crate::{
     machine::edge::{
         protocol::{Action, Applied, Audience, Decision, Sharing},
         store::{self, Name},
     },
-    state::private::Lock,
+    state::private::{self, Lock},
 };
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 pub(super) struct Plan {
@@ -26,7 +32,94 @@ pub(super) enum Withdrawal {
     Grant { run: Uuid, id: Uuid },
 }
 
+/// The services of one run that standing consent has already covered.
+/// Saved before the request, so neither an ended share nor a lost reply
+/// is ever shared again by itself.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Covered {
+    run: Uuid,
+    services: BTreeSet<String>,
+}
+
+impl Covered {
+    fn of(saved: Option<Self>, run: Uuid) -> Self {
+        saved.filter(|c| c.run == run).unwrap_or(Self {
+            run,
+            services: BTreeSet::new(),
+        })
+    }
+}
+
 impl Agent {
+    pub(super) fn tailnet_permitted(&self) -> Result<bool> {
+        #[cfg(all(target_os = "linux", feature = "native-tailnet"))]
+        return Ok(self
+            .enrolled()?
+            .0
+            .tailnet
+            .is_some_and(|t| t.apps.contains(&self.account.id)));
+        #[cfg(not(all(target_os = "linux", feature = "native-tailnet")))]
+        Ok(false)
+    }
+
+    /// Runs beside the heartbeat, which never waits for a publication.
+    pub(super) fn share_on_start(self: &Arc<Self>) {
+        let Ok(only) = self.standing.clone().try_lock_owned() else {
+            return;
+        };
+        let agent = self.clone();
+        tokio::spawn(async move {
+            let _only = only;
+            if let Err(error) = agent.cover_runs().await {
+                agent.routes.write().expect("routes").error = Some(error.to_string());
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        });
+    }
+
+    async fn cover_runs(&self) -> Result<()> {
+        if !Preferences::load(&self.account)?.share_on_start || !self.tailnet_permitted()? {
+            return Ok(());
+        }
+        for item in Catalog::open(&self.account, false)?.all(true)? {
+            let id = item.checkout.id;
+            let Some(run) = item.lease else { continue };
+            let services = self.routes.read().expect("routes").published_services(run);
+            let path = catalog::runtime(&self.account, id).join("shared-on-start.json");
+            let mut covered = Covered::of(catalog::optional(&path)?, run);
+            for service in services {
+                if covered.services.contains(&service) {
+                    continue;
+                }
+                let shared = self
+                    .routes
+                    .read()
+                    .expect("routes")
+                    .shares
+                    .iter()
+                    .any(|s| s.run == run && s.service == service);
+                // A missing approval or an origin from an older launch has
+                // no effect yet. The dashboard explains it. Look again later.
+                let item = Catalog::open(&self.account, false)?.get(id)?;
+                if !shared
+                    && self
+                        .share_plan(&item, run, &service, Audience::Tailnet)
+                        .is_err()
+                {
+                    continue;
+                }
+                covered.services.insert(service.clone());
+                private::write_json(&path, &covered)?;
+                if !shared {
+                    self.share(&Target::Id(id), run, &service, Audience::Tailnet, None)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn share_plan(
         &self,
         item: &Item,
@@ -274,6 +367,23 @@ impl Agent {
         ensure!(matches!(reply, Applied::Done), "invalid_edge_reply");
         Ok(json!({"ok":true}))
     }
+}
+
+#[test]
+fn standing_consent_covers_each_service_once_per_run() {
+    let run = Uuid::new_v4();
+    let covered = || Covered {
+        run,
+        services: ["web".to_owned()].into(),
+    };
+    // An ended share stays ended until the next run.
+    assert!(Covered::of(Some(covered()), run).services.contains("web"));
+    assert!(
+        Covered::of(Some(covered()), Uuid::new_v4())
+            .services
+            .is_empty()
+    );
+    assert!(Covered::of(None, run).services.is_empty());
 }
 
 #[test]

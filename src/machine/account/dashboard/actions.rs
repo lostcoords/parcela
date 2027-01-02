@@ -15,13 +15,14 @@ use crate::{
         },
         checkout, data,
         edge::protocol::{Action, Applied},
+        policy::Account,
     },
     state::private,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
@@ -30,19 +31,39 @@ mod service_logs;
 #[cfg(test)]
 mod tests;
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Theme {
-    #[default]
-    Auto,
-    Dark,
-    Light,
-}
+/// How many project colors style.css defines.
+const TONES: u8 = 8;
+
+/// The owner's dashboard choices. A project can't supply any of them.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Preferences {
-    theme: Theme,
-    compact: bool,
+pub(in crate::machine::account) struct Preferences {
+    /// Standing consent to share each service on the tailnet once per run.
+    pub(in crate::machine::account) share_on_start: bool,
+    colors: BTreeMap<String, u8>,
+}
+
+impl Preferences {
+    fn path(account: &Account) -> PathBuf {
+        account.state().join("dashboard.json")
+    }
+
+    pub(in crate::machine::account) fn load(account: &Account) -> Result<Self> {
+        Ok(catalog::optional(&Self::path(account))?.unwrap_or_default())
+    }
+
+    fn save(&self, account: &Account, tailnet: bool) -> Result<()> {
+        ensure!(!self.share_on_start || tailnet, "tailnet_not_permitted");
+        ensure!(
+            self.colors.len() <= 256
+                && self
+                    .colors
+                    .iter()
+                    .all(|(project, tone)| project.len() <= 253 && *tone < TONES),
+            "invalid_preferences"
+        );
+        private::write_json(&Self::path(account), self)
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,9 +123,7 @@ impl Agent {
             }
         }
         let account = &self.account;
-        let preferences =
-            catalog::optional::<Preferences>(&account.state().join("preferences.json"))?
-                .unwrap_or_default();
+        let preferences = Preferences::load(account)?;
         Ok(json!({
             "csrf":csrf,"account":{"alias":account.alias,"login":account.login,"uid":account.uid},
             "health":health,
@@ -195,7 +214,7 @@ impl Agent {
             let prefs: Preferences = serde_json::from_slice(bytes)?;
             session.recheck().await?;
             self.browser.check(&session)?;
-            private::write_json(&self.account.state().join("preferences.json"), &prefs)?;
+            prefs.save(&self.account, self.tailnet_permitted()?)?;
             return Ok(json!(prefs));
         }
         let (id, action) = workspace(path)?;

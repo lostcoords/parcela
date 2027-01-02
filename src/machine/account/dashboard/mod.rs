@@ -12,6 +12,7 @@ pub(in crate::machine) mod remote;
 mod retirement;
 mod worktree;
 use super::{Agent, ipc, policy};
+pub(super) use actions::Preferences;
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub(super) use browser::Browser;

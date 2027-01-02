@@ -201,6 +201,17 @@ impl Routes {
         })
     }
 
+    /// Services of this run with a current, acknowledged local route.
+    pub(super) fn published_services(&self, run: Uuid) -> Vec<String> {
+        self.services
+            .get(&run)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .filter(|service| self.published_target(run, service).is_some())
+            .cloned()
+            .collect()
+    }
+
     pub fn handle(&self, run: Uuid, service: &str) -> Result<Uuid> {
         self.published_target(run, service)
             .map(|(id, _)| id)

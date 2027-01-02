@@ -60,7 +60,7 @@ const workspaces = [
 ];
 const state = {
   csrf, account: { alias: 'ari', login: 'ari', uid: 1000 }, workspaces,
-  preferences: { theme: 'auto', compact: false },
+  preferences: { share_on_start: false, colors: {} },
   health: { agent_pid: 59089, port: 32761, edge: 'connected', trusted: true, trust_fingerprint: '1a2b3c4d'.repeat(8),
     version: '2.3.0-native.1', expires_at: 1926554800, observed_ms: 9000, last_renewal_ms: 7000,
     edge_version: '2.3.0-native.1', protocol: 12, issuer: 'reachable', issuer_version: '2.3.0-native.1',
@@ -338,6 +338,12 @@ try {
   const by = (name, root = page) => root.getByRole('button', { name, exact: true });
   const click = (name, root) => by(name, root).click();
   const dialog = page.locator('dialog');
+  const technical = page.getByText('Technical details', { exact: true });
+  // On a narrow screen the action is inside the menu.
+  const addCheckout = async () => {
+    if (await by('Menu').isVisible()) await by('Menu').click();
+    await click('Add checkout');
+  };
   const env = name => page.locator('article').filter({ hasText: name }).first();
   const sections = { Projects: 'projects', Services: 'services', Sharing: 'access', 'Pull requests': 'pulls', Settings: 'settings' };
   const nav = async name => {
@@ -488,7 +494,7 @@ try {
         await new Promise(requestAnimationFrame);
         seen.push({
           width: document.querySelector('aside').getBoundingClientRect().width,
-          icons: JSON.stringify(Array.from(document.querySelectorAll('aside nav svg, #shortcuts svg, .edge svg, .avatar'),
+          icons: JSON.stringify(Array.from(document.querySelectorAll('aside nav svg, #shortcuts svg, .avatar'),
             node => node.getBoundingClientRect()).filter(box => box.width).map(box => [box.x, box.y])),
           overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
         });
@@ -503,6 +509,13 @@ try {
   }
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(width => document.querySelector('aside').getBoundingClientRect().width === width, wideRail);
+  // Pick a color from the mark beside the project name.
+  const chooseColor = async (name, saved = true) => {
+    await nav('Projects');
+    await click('Change color of storefront');
+    await click(name, dialog);
+    if (saved) await dialog.waitFor({ state: 'hidden' });
+  };
   // A project has one color on its shortcut, heading and cards.
   const tone = async locator => (await locator.getAttribute('class')).match(/tone-\d/)[0];
   const color = await tone(page.locator('#checkout-' + workspaceId(1)));
@@ -519,7 +532,8 @@ try {
     const min = width < 736 ? 44 : 32;
     await iconControl(by('Logs', card(1)), 'Logs for storefront', min);
     assert((await by('Stop', card(1)).boundingBox()).height >= min);
-    assert((await by('Add checkout').boundingBox()).height >= min);
+    if (width > 940) assert((await by('Add checkout').boundingBox()).height >= min);
+    else assert((await by('New checkout').first().boundingBox()).height >= min);
     // The card opens its checkout, while its link and buttons stay on top.
     await card(1).getByRole('link').click({ trial: true });
     await by('Stop', card(1)).click({ trial: true });
@@ -724,7 +738,7 @@ try {
   await nav('Projects');
   assert.deepEqual(writes, [['/api/login', { ticket }]]);
 
-  await click('Add checkout');
+  await addCheckout();
   await dialog.getByRole('heading', { name: 'Add a checkout' }).waitFor();
   await dialog.locator('select').selectOption(workspaceId(2));
   await click('New checkout', dialog);
@@ -764,7 +778,7 @@ try {
   await click('Refresh');
   await page.getByText(long.name, { exact: true }).waitFor({ state: 'detached' });
   await page.locator('#nav-pulls').waitFor({ state: 'hidden' });
-  await click('Add checkout');
+  await addCheckout();
   await dialog.getByText('parcela init --inputs', { exact: true }).waitFor();
   assert.equal(await dialog.locator('select').count(), 0);
   assert.equal(await by('New checkout', dialog).count(), 0);
@@ -913,7 +927,7 @@ try {
   await click('Done', dialog);
   const sourceCheckout = dialog.getByRole('combobox', { name: 'Source checkout' });
   await nav('Projects');
-  await click('Add checkout');
+  await addCheckout();
   assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(nodes => nodes.map(node => node.value)),
     [1, 2, 3, 4, 5].map(workspaceId));
   await dialog.locator('summary').click();
@@ -936,7 +950,7 @@ try {
   await dialog.getByText(/detached HEAD/).waitFor();
   await click('Cancel', dialog);
   // Even a review with an approval must identify the exact Git commit.
-  await click('Add checkout');
+  await addCheckout();
   await click('New checkout', dialog);
   await dialog.getByLabel('Checkout name').fill('signup');
   stale = true;
@@ -945,7 +959,7 @@ try {
   stale = false;
   assert.equal(await by('Create checkout', dialog).count(), 0);
   await click('Cancel', dialog);
-  await click('Add checkout');
+  await addCheckout();
   assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
   assert.equal(inventories, 0);
   await click('Browse checkouts', dialog);
@@ -975,7 +989,7 @@ try {
   await dialog.getByText('b'.repeat(40)).waitFor();
   assert.equal(writes.length, 1);
   await click('Cancel', dialog);
-  await click('Add checkout');
+  await addCheckout();
   assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
   await click('Browse checkouts', dialog);
   await find.fill('not-a-match');
@@ -1389,7 +1403,7 @@ try {
   await click('Done', dialog);
   const beforeCheckout = writes.length;
   await nav('Projects');
-  await click('Add checkout');
+  await addCheckout();
   await sourceCheckout.selectOption(workspaceId(7));
   await click('New checkout', dialog);
   await dialog.getByLabel('Checkout name').fill('signup');
@@ -1426,7 +1440,7 @@ try {
   await click('Cancel', dialog);
   missing.source_state = 'missing';
   await nav('Projects');
-  await click('Add checkout');
+  await addCheckout();
   await sourceCheckout.selectOption(workspaceId(7));
   await by('New checkout', dialog).waitFor();
   assert(await dialog.locator('#panel').evaluate(node => node.scrollWidth <= node.clientWidth));
@@ -1496,7 +1510,7 @@ try {
   await heading('storefront');
   assert.equal(await env('billing').count(), 0);
   assert.equal(await page.locator('article').count(), 3);
-  await click('Add checkout');
+  await addCheckout();
   // Limit registration to the two verified sources in this project.
   assert.deepEqual(await sourceCheckout.locator('option').evaluateAll(options => options.map(o => o.value)),
     [workspaceId(1), workspaceId(2)]);
@@ -1558,7 +1572,7 @@ try {
   const beforePR = writes.length;
   for (const head of ['a', 'b']) {
     await nav('Projects');
-    await click('Add checkout');
+    await addCheckout();
     await click('Prepare PR checkout', dialog);
     await dialog.locator('select').selectOption(workspaceId(1));
     await click('Read local commit', dialog);
@@ -1652,6 +1666,7 @@ try {
   assert.equal(await by('Stop', reservation).count(), 0);
   assert.equal(await by('Logs', reservation).count(), 0);
   await click('View settings', reservation);
+  await technical.click();
   await page.getByText(state.health.trust_fingerprint, { exact: true }).waitFor();
   await nav('Projects');
   workspaces[5] = { ...damaged, state: 'ready', reason: 'status_details_omitted: inspect the workspace logs' };
@@ -1661,6 +1676,7 @@ try {
   state.capabilities.lan = false;
   await click('Refresh');
   await nav('Settings');
+  await technical.click();
   await page.getByText('User service version', { exact: true }).waitFor();
   await page.getByText('User service PID', { exact: true }).waitFor();
   await page.getByText('4 / 10', { exact: true }).waitFor();
@@ -1754,9 +1770,29 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
   assert.equal(await by('Dark').count(), 0);
-  await click('Compact');
-  await page.locator('body.compact').waitFor();
-  assert.deepEqual(writes.at(-1), ['/api/preferences', { theme: 'auto', compact: true }]);
+  // The owner can choose another color for a project.
+  await chooseColor('Blue');
+  assert.deepEqual(writes.at(-1), ['/api/preferences', { share_on_start: false, colors: { storefront: 2 } }]);
+  await page.locator('#shortcuts [data-project="storefront"].tone-2').waitFor();
+  // Sharing every app needs a review to turn on, and none to turn off.
+  state.capabilities.tailnet = true;
+  await nav('Sharing');
+  await click('Refresh');
+  const standing = page.getByRole('switch', { name: 'Share apps on Tailscale when they start' });
+  const beforeStanding = writes.length;
+  await standing.click();
+  await dialog.getByText(/A new browser still has to ask/).waitFor();
+  await click('Cancel', dialog);
+  assert.equal(writes.length, beforeStanding);
+  await standing.click();
+  await click('Share when apps start', dialog);
+  await page.locator('.switch[aria-checked="true"]').waitFor();
+  assert.deepEqual(writes.at(-1), ['/api/preferences', { share_on_start: true, colors: { storefront: 2 } }]);
+  await standing.click();
+  await page.locator('.switch[aria-checked="false"]').waitFor();
+  assert(await dialog.isHidden());
+  state.capabilities.tailnet = false;
+  await click('Refresh');
   await nav('Projects');
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -2156,7 +2192,7 @@ try {
   // A paired owner may prepare a verified stopped Git sibling. Browsing
   // and cancelling the review never commits or runs it.
   const beforePairedReview = writes.length;
-  await click('Add checkout');
+  await addCheckout();
   await sourceCheckout.selectOption(workspaceId(1));
   await click('New checkout', dialog);
   await dialog.getByLabel('Checkout name').fill('signup');
@@ -2171,7 +2207,7 @@ try {
   assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
   assert.equal(inventories, 5);
   await nav('Projects');
-  await click('Add checkout');
+  await addCheckout();
   await sourceCheckout.selectOption(workspaceId(1));
   await click('Browse checkouts', dialog);
   await dialog.getByText(/terminal commands refer to the host/).waitFor();
@@ -2232,7 +2268,7 @@ try {
     } finally { Date.now = clock; }
   }, exampleShare.expires_at), 0);
   await nav('Projects');
-  await click('Add checkout');
+  await addCheckout();
   assert.equal(await sourceCheckout.inputValue(), workspaceId(1));
   assert.equal(await by('New checkout', dialog).count(), 1);
   await click('Close', dialog);
@@ -2396,16 +2432,20 @@ try {
   await Promise.all(tabs.map(tab => tab.goto(origin + '/sign-in', { waitUntil: 'commit' })));
   await Promise.all(tabs.map(signedIn));
   assert.deepEqual(proofs.splice(0), ['login', 'assert']);
-  await nav('Settings');
+  // Turning this off needs no dialog, so sign-out can overlap the write.
+  state.preferences.share_on_start = state.capabilities.tailnet = true;
+  await nav('Sharing');
+  await click('Refresh');
+  await page.locator('.switch[aria-checked="true"]').waitFor();
   savingPreference = { started: Promise.withResolvers(), release: Promise.withResolvers() };
-  await click(state.preferences.compact ? 'Comfortable' : 'Compact');
+  await page.getByRole('switch').click();
   await savingPreference.started.promise;
   await click('Sign out', page.locator('aside'));
   assert(await by('Sign out', dialog).isDisabled());
   assert.equal(await page.evaluate(() => localStorage.getItem('parcela:auto-open')), '1');
   savingPreference.release.resolve();
   savingPreference = null;
-  await page.getByText('Preferences saved').waitFor();
+  await page.getByText('Apps now start private').waitFor();
   assert(!await by('Sign out', dialog).isDisabled());
 
   // Quota errors must not let an old auto-open preference undo sign-out.
@@ -2446,7 +2486,7 @@ try {
     return route.fulfill({ status: 401, json: { error: 'session expired' } });
   }, { times: 1 });
   const renewal = page.waitForRequest('**/api/device/assert');
-  await click(state.preferences.compact ? 'Comfortable' : 'Compact');
+  await chooseColor('Gold', false);
   await renewal;
   await signedIn(page);
   assert.deepEqual(proofs, ['login', 'assert']);

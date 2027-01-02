@@ -12,6 +12,16 @@ export function application(context, page, host, state, get) {
     await button(dialog, name).click();
     await dialog.waitFor({ state:'hidden' });
   }
+  // A problem is listed first on Projects and opens its checkout.
+  async function inspect(problem) {
+    await page.locator('#nav-projects').click();
+    const row = page.locator('.attention-row').filter({ hasText: problem });
+    await row.waitFor();
+    const text = await row.innerText();
+    await button(row, 'Inspect').click();
+    await page.getByText(origin, { exact: true }).first().waitFor();
+    return text;
+  }
   async function visit() {
     const response = await app.goto(origin + '/');
     assert.equal(response.status(), 403);
@@ -32,57 +42,45 @@ export function application(context, page, host, state, get) {
   return async op => {
     switch (op) {
       case 'app-renewal-pending': {
-        await page.locator('#nav-issues').click();
-        const warning = page.locator('.warning').filter({ hasText: 'Certificate renewal pending' });
-        await warning.waitFor();
-        await button(warning, 'Manage access').click();
-        await page.getByText('App certificate expires', { exact: true }).waitFor();
-        await page.getByText('Certificate renewal pending', { exact: true }).waitFor();
+        await inspect('Certificate renewal pending');
+        await page.getByText('The current certificate works until').waitFor();
         await page.getByRole('link', { name: 'Open shared app' }).waitFor();
         await button(page, 'Revoke access').waitFor();
         break;
       }
       case 'app-renewed': {
-        await page.getByText('Certificate renewal pending', { exact: true }).waitFor({ state: 'detached' });
+        await page.getByText('Certificate renewal pending').waitFor({ state: 'detached' });
         await button(page, 'Revoke access').waitFor();
         break;
       }
       case 'app-dns-issue': {
-        await page.locator('#nav-issues').click();
-        const warning = page.locator('.warning').filter({ hasText: 'resolves only to the embedded device' });
-        await button(warning, 'Manage access').click();
-        await page.getByText(origin, { exact: true }).waitFor();
+        await inspect('resolves only to the embedded device');
         await button(page, 'Clear notice').waitFor();
         assert.equal(await page.getByRole('link', { name: 'Open shared app' }).count(), 0);
         break;
       }
       case 'app-certificate-issue': {
-        await page.locator('#nav-issues').click();
-        const warning = page.locator('.warning').filter({ hasText: 'private certificate chain' });
-        await warning.waitFor();
-        assert.match(await warning.innerText(), /web.*Private tailnet/);
-        await button(warning, 'Manage access').click();
-        await page.getByText(origin, { exact: true }).waitFor();
+        assert.match(await inspect('private certificate chain'), /web · /);
         assert.equal(await page.locator('main a').count(), 0);
         await button(page, 'Clear notice').click();
         await confirm('Clear notice');
-        await page.locator('#nav-issues').click();
-        await page.getByText('No issues reported').waitFor();
         await page.locator('#nav-projects').click();
+        await page.locator('.parcel').first().waitFor();
+        await page.locator('.attention-row').waitFor({ state: 'detached' });
         break;
       }
       case 'app-share': {
         const workspace = (await state()).workspaces[0];
         assert(workspace.ready && workspace.shares.length === 0);
         assert.equal(workspace.endpoints[0].tailnet_candidate, origin);
-        await page.getByText('Host only', {exact:true}).first().waitFor();
+        await page.locator('#nav-projects').click();
+        await page.locator('.parcel').first().waitFor();
         assert.equal(await page.locator('a[href*=".localhost"]').count(), 0);
         assert.equal(await page.getByRole('link', { name:'Open shared app' }).count(), 0);
-        await page.locator('article .disclosure').first().click();
+        await page.locator('#nav-access').click();
         await button(page, 'Share on Tailscale').click();
         await confirm('Share on Tailscale');
-        await button(page, 'Manage access').click();
-        await page.getByText('Waiting for a browser to request access.').waitFor();
+        await page.getByText('Nobody yet. Open the link in another browser, then approve it here.').waitFor();
         assert.equal(await page.getByText('Root SHA-256', {exact:true}).count(), 0);
         break;
       }

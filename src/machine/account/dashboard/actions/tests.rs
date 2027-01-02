@@ -214,3 +214,23 @@ fn log_history_preserves_utf8_and_rejects_replaced_or_truncated_pages() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn preferences_reject_unknown_colors_and_sharing_without_permission() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path().canonicalize()?.join("state");
+    private::directory(&state)?;
+    let mut account = policy::tests::fixture().accounts.remove(0);
+    account.fixture_state = Some(state);
+    let prefs = |share_on_start, tone| Preferences {
+        share_on_start,
+        colors: [("shop".into(), tone)].into(),
+    };
+    assert!(!Preferences::load(&account)?.share_on_start);
+    assert!(prefs(true, 0).save(&account, false).is_err());
+    assert!(prefs(false, TONES).save(&account, true).is_err());
+    assert!(!Preferences::load(&account)?.share_on_start);
+    prefs(true, TONES - 1).save(&account, true)?;
+    assert!(Preferences::load(&account)?.share_on_start);
+    Ok(())
+}
