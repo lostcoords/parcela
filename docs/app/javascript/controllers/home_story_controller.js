@@ -20,11 +20,20 @@ export default class extends Controller {
     window.removeEventListener("scroll", this.schedule)
     window.removeEventListener("resize", this.schedule)
     cancelAnimationFrame(this.frame)
+    clearTimeout(this.rest)
     this.frame = null
   }
 
   schedule = () => {
+    this.hold()
     this.frame ||= requestAnimationFrame(this.update)
+  }
+
+  // The drawings' dots repaint the whole scene, so they wait until the page stops.
+  hold() {
+    this.element.dataset.scrolling = ""
+    clearTimeout(this.rest)
+    this.rest = setTimeout(() => delete this.element.dataset.scrolling, 140)
   }
 
   update = () => {

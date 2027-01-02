@@ -2,6 +2,7 @@ import { Controller } from "@hotwired/stimulus"
 import { prefersReducedMotion } from "lostcoords/ui/helpers/viewport"
 
 const FRAME = 1000 / 30
+const REST = 140
 const GRID = 5.5
 const ROW = GRID * 0.866
 const PLOT = 86
@@ -9,10 +10,10 @@ const VERTEX = `
 attribute vec4 dot;
 uniform vec2 size;
 uniform vec2 pointer;
-uniform float scale, time, shift;
+uniform float scale, time;
 varying float radius;
 void main() {
-  vec2 at = vec2(dot.x, dot.y + shift);
+  vec2 at = dot.xy;
   float swell = time > 0.0 ? 0.2 * sin(at.x * 0.014 + at.y * 0.026 - time * 1.6) + 0.14 * sin(dot.w * 6.283 + time * 0.9) : 0.0;
   float near = max(0.0, 1.0 - distance(at, pointer) / 150.0);
   radius = (dot.z * (1.0 + swell) + 1.5 * near * near) * scale;
@@ -36,8 +37,9 @@ const random = (a, b) => {
   return value - Math.floor(value)
 }
 
-// Prints halftone dots behind a section: land divided into raised plots ("land"), or the plain
-// ground a drawing stands on ("ground"). The dots are laid out once per size. The GPU moves them.
+// Prints halftone dots behind a section: land divided into raised plots ("land"), or a light screen
+// behind the words ("field"). The dots are laid out once per size and the GPU moves them. They hold
+// still while the page scrolls, because redrawing a canvas this large costs whole frames.
 export default class extends Controller {
   static values = { kind: { type: String, default: "land" } }
 
@@ -45,10 +47,13 @@ export default class extends Controller {
     this.gl = this.element.getContext("webgl", { premultipliedAlpha: true, antialias: false, powerPreference: "low-power" })
     if (!this.gl) return
     this.pointer = [-1e4, -1e4]
+    this.clock = 1
+    this.scrolled = -REST
     this.resizer = new ResizeObserver(() => this.layOut())
     this.resizer.observe(this.element)
     this.element.addEventListener("webglcontextrestored", this.restore)
     window.addEventListener("pointermove", this.point, { passive: true })
+    window.addEventListener("scroll", this.hold, { passive: true })
     this.restore()
     this.enter()
   }
@@ -58,12 +63,17 @@ export default class extends Controller {
     this.resizer.disconnect()
     this.element.removeEventListener("webglcontextrestored", this.restore)
     window.removeEventListener("pointermove", this.point)
+    window.removeEventListener("scroll", this.hold)
     cancelAnimationFrame(this.frame)
     this.frame = null
   }
 
   point = ({ clientX, clientY, pointerType }) => {
     if (pointerType === "mouse") this.pointer = [clientX, clientY]
+  }
+
+  hold = () => {
+    this.scrolled = performance.now()
   }
 
   restore = () => {
@@ -77,7 +87,7 @@ export default class extends Controller {
     }
     gl.linkProgram(program)
     gl.useProgram(program)
-    this.uniforms = Object.fromEntries(["size", "pointer", "scale", "time", "shift", "ink"]
+    this.uniforms = Object.fromEntries(["size", "pointer", "scale", "time", "ink"]
       .map(name => [name, gl.getUniformLocation(program, name)]))
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
     const dot = gl.getAttribLocation(program, "dot")
@@ -93,14 +103,14 @@ export default class extends Controller {
     const width = element.clientWidth, height = element.clientHeight
     if (!width || !height || gl.isContextLost()) return
     this.height = height
-    const scale = Math.min(devicePixelRatio, 2)
+    const scale = Math.min(devicePixelRatio, 1.5)
     element.width = width * scale
     element.height = height * scale
     gl.viewport(0, 0, element.width, element.height)
     gl.uniform2f(uniforms.size, width, height)
     gl.uniform1f(uniforms.scale, scale)
     gl.uniform3fv(uniforms.ink, getComputedStyle(element).color.match(/[\d.]+/g).slice(0, 3).map(part => part / 255))
-    const dots = this.kindValue === "land" ? this.land(width, height) : this.ground(width, height)
+    const dots = this.kindValue === "land" ? this.land(width, height) : this.field(width, height)
     this.count = dots.length / 4
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(dots), gl.STATIC_DRAW)
     this.draw(performance.now())
@@ -114,17 +124,18 @@ export default class extends Controller {
     this.frame = null
     if (!this.element.hasAttribute("data-lc-in-view")) return
     if (!prefersReducedMotion()) this.frame = requestAnimationFrame(this.play)
-    if (!this.frame || now - this.drawn >= FRAME - 4) this.draw(now)
+    const moving = now - this.scrolled < REST
+    if (!this.frame || (!moving && now - this.drawn >= FRAME - 4)) this.draw(now)
   }
 
   draw(now) {
+    // Time stops with the dots, so they pick up where they paused.
+    this.clock += Math.min(now - (this.drawn ?? now), FRAME * 2)
     this.drawn = now
     const { gl, uniforms, pointer } = this
     const still = prefersReducedMotion()
     const { left, top } = this.element.getBoundingClientRect()
-    gl.uniform1f(uniforms.time, still ? 0 : now / 1000)
-    // The land falls behind a little as the page scrolls.
-    gl.uniform1f(uniforms.shift, still || this.kindValue !== "land" ? 0 : clamp(scrollY / 900) * 46)
+    gl.uniform1f(uniforms.time, still ? 0 : this.clock / 1000)
     gl.uniform2f(uniforms.pointer, still ? -1e4 : pointer[0] - left, pointer[1] - top)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.drawArrays(gl.POINTS, 0, this.count)
@@ -136,7 +147,7 @@ export default class extends Controller {
     for (let column = 0, x = 0; x <= width; column++, x = column * GRID / 2) {
       for (let y = column % 2 ? ROW : 0; y < height; y += ROW * 2) {
         const [radius, phase] = shade(x, y)
-        if (radius >= 0.3) dots.push(x, y, radius, phase)
+        if (radius >= 0.12) dots.push(x, y, radius, phase)
       }
     }
     return dots
@@ -204,15 +215,22 @@ export default class extends Controller {
     return map.getImageData(0, 0, width, height)
   }
 
-  // An even pool of dots under the drawing, thinning out toward its edge.
-  ground(width, height) {
+  // A light screen behind the words, a little denser at the title and at the page edge. The drawing stands on
+  // clear paper.
+  field(width, height) {
     const drawing = this.area(".parcel-scene")
-    const center = (drawing.left + drawing.right) / 2
-    const middle = drawing.top + (drawing.bottom - drawing.top) * 0.68
-    const across = (drawing.right - drawing.left) * 0.62
+    const words = this.area(".chapter")
+    const center = (drawing.left + drawing.right) / 2, middle = (drawing.top + drawing.bottom) / 2
+    const across = (drawing.right - drawing.left) * 0.56, down = (drawing.bottom - drawing.top) * 0.62
+    const title = this.area(".chapter h2")
+    const heading = (title.top + title.bottom) / 2
+    const outer = words.left < drawing.left ? words.left : width - words.right
     return this.screen(width, height, (x, y) => {
-      const edge = Math.hypot((x - center) / across, (y - middle) / (across * 0.5))
-      return [clamp((1 - edge) * 1.6) * 0.95, 0]
+      const clear = clamp((Math.hypot((x - center) / across, (y - middle) / down) - 1) * 0.9)
+      const ends = clamp(Math.min(y, height - y) / (height * 0.28))
+      const margin = clamp(1 - (words.left < drawing.left ? x : width - x) / Math.max(outer, 1))
+      const near = clamp(1 - Math.abs(y - heading) / 150)
+      return [(0.42 + near * 0.3 + margin * 1.3) * clear * ends, random(Math.floor(x / 90), Math.floor(y / 90)) * 0.2]
     })
   }
 }

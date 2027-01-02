@@ -1,13 +1,13 @@
 <section class="scene" aria-labelledby="worktrees" data-home-story-target="scene" data-lc-in-view-watch>
   <div class="scene-pin">
-    <%= render "home/blocks", kind: "ground" %>
+    <%= render "home/blocks", kind: "field" %>
     <div class="chapter">
-      <%= section_heading "worktrees", "Keep your", "app running." %>
-      <p>Try a fix in a second Git worktree or jj workspace. Restart its app while the first keeps running.</p>
+      <%= section_heading "worktrees", "Keep your", "app running" %>
+      <p>Try a fix in a second Git worktree or jj workspace while the first app keeps running</p>
       <ol class="steps">
-        <% { "create review" => "In your project folder, create a second checkout.",
-             "init" => "In the new folder, review the commands and hooks.",
-             "up" => "Start the app and open the HTTPS address Parcela prints." }.each do |command, text| %>
+        <% { "create review" => "In your project folder, create a second checkout",
+             "init" => "In the new folder, review the commands and hooks",
+             "up" => "Start the app and open the HTTPS address Parcela prints" }.each do |command, text| %>
           <% id = "#{command.parameterize}-example" %>
           <li>
             <span><%= text %></span>

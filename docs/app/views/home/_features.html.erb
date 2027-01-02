@@ -1,9 +1,9 @@
 <section class="scene scene--mirrored" aria-labelledby="features" data-home-story-target="scene" data-lc-in-view-watch>
   <div class="scene-pin">
-    <%= render "home/blocks", kind: "ground" %>
+    <%= render "home/blocks", kind: "field" %>
     <div class="chapter">
-      <%= section_heading "features", "Run the", "whole app." %>
-      <p>Put your usual commands in <code>parcela.yaml</code>. Parcela assigns a port to each web server. Here the jobs worker waits for the API to pass its health check.</p>
+      <%= section_heading "features", "Run the", "whole app" %>
+      <p>Put your usual commands in <code>parcela.yaml</code>, and Parcela gives each web server a port and starts the services in order</p>
       <figure class="manifest">
         <figcaption><%= home_icon "code-bracket" %> parcela.yaml</figcaption>
         <pre><code><b>version</b>: 1
