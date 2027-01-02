@@ -250,13 +250,16 @@ explicit LAN or Tailscale grants together. Keep inactive reservations
 under their checkout without a link. Search by name, service, address,
 port, path, workspace or run ID. Reveal the matching service even when
 another one is the default. Put visitor approvals and revocation in
-the checkout's **Sharing** tab and list every grant under **Sharing**. Show **Pull requests** only for a configured, read-only
+the checkout's **Services** tab beside the shared link, and list every
+grant under **Sharing**. Show **Pull requests** only for a configured, read-only
 inbox. List problems from every project first, under **Needs attention**.
 
 Show the exact URL and publication state beside the service. Use
 **Connection details** for ownership, transport, authentication,
 readiness, expiry and the next action. Distinguish app readiness from
-host publication. On a paired browser mark local URLs **Host only**.
+host publication. On a paired browser say that a local
+URL opens on the host and offer a share. Never print a URL that cannot
+be opened from there.
 Link only to current, explicitly shared apps the browser can reach
 privately. Never infer second-device verification from publication.
 

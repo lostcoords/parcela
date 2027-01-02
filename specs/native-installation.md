@@ -162,7 +162,8 @@ Version 11 introduced per-request reuse checks. Version 10 added checkout
 tool directories and withdrawal of one exact sharing grant.
 Choose a project in **Projects** to see the URLs assigned to its checkouts.
 A published local URL offers **Open** and **Copy URL** on the host. On a paired
-device, a loopback URL is marked **Host only**. An inactive name from an
+device, the service says that it opens on the host and offers the networks
+it can be shared on. An inactive name from an
 earlier launch still counts toward the quota.
 It has no service to open or share. If the inventory is unavailable, refresh
 the view after the edge reconnects. A retirement request still binds every

@@ -10,11 +10,11 @@ const glyphs = {
   issues: "exclamation-triangle", settings: "cog-6-tooth", logout: "arrow-right-on-rectangle",
   branch: "branch", refresh: "arrow-path", plus: "plus", search: "magnifying-glass",
   copy: "document-duplicate", expand: "chevron-right", open: "arrow-up-right", logs: "command-line",
-  close: "x-mark", check: "check", menu: "bars-3", collapse: "chevron-double-left",
+  close: "x-mark", check: "check", menu: "bars-3",
   monitor: "computer-desktop", folder: "folder", commands: "code-bracket", data: "circle-stack",
   details: "information-circle", reserved: "bookmark", remove: "trash", devices: "device-phone-mobile",
   lock: "lock-closed", identity: "user-circle", quota: "chart-bar", health: "heart", policy: "scale",
-  certificate: "shield-check", inbox: "inbox", sandbox: "cube-transparent", edge: "globe-alt"
+  certificate: "shield-check", inbox: "inbox", wifi: "wifi", sandbox: "cube-transparent", edge: "globe-alt"
 };
 // Filled glyphs mark the current page, a project and a reported state.
 const solid = {
@@ -35,7 +35,7 @@ const controls = {
     <LcIcon name={name} variant="solid" class={`icon glyph-${key}`} />
   ])),
   row: <LcButton variant="ghost" size="sm" class="quiet lc-button-row" />,
-  outline: <LcButton variant="outline" size="sm" />,
+  soft: <LcButton variant="secondary" size="sm" class="soft" />,
   primary: <LcButton size="sm" class="primary" />,
   destructive: <LcButton tone="destructive" size="sm" />,
   ghost: <LcButton variant="ghost" size="sm" class="quiet" />,
@@ -57,7 +57,10 @@ async function render(source: string, destination: string, slots: Record<string,
 }
 
 await render("shell.html", "../index.html", {
-  collapse: <LcButton variant="ghost" id="collapse" aria-controls="sidebar" />,
+  collapse: <LcButton variant="ghost" id="collapse" aria-controls="sidebar">
+    <img src="/icon.svg" alt="" width="30" height="30" /><strong>Parcela</strong>
+    <LcIcon name="chevron-double-left" class="icon" />
+  </LcButton>,
   menu: <LcButton variant="ghost" id="menu" aria-controls="sidebar" aria-expanded="false">Menu</LcButton>,
   close: <LcButton variant="ghost" id="close" aria-label="Close" />,
   controls: Object.entries(controls).map(([name, node]) =>

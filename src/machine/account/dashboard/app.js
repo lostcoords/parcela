@@ -10,6 +10,9 @@
 
   const $ = selector => document.querySelector(selector);
   const tones = 5;
+  const intros = {
+    access: 'Open your apps from your phone or another computer, and choose who else can.'
+  };
   const views = {
     projects: 'Projects',
     services: 'Services',
@@ -78,7 +81,7 @@
     return input;
   }
 
-  function button(title, handler, { variant = 'outline', glyph, classes, only, tooltip, key } = {}) {
+  function button(title, handler, { variant = 'soft', glyph, classes, only, tooltip, key } = {}) {
     const node = control(variant);
     if (classes) node.classList.add(classes);
     if (glyph) node.append(icon(glyph));
@@ -428,12 +431,14 @@
     const firstPage = !heading.hasChildNodes();
     // A page keeps the icon and color it has in the sidebar.
     heading.replaceChildren(ws ? '' : project ? projectMark(project) : icon(view === 'pulls' ? view : view + '-current'), title);
-    heading.dataset.view = project ? '' : view;
+    const intro = $('#intro');
+    intro.textContent = project ? '' : intros[view] || '';
+    intro.hidden = !intro.textContent;
     breadcrumbs(ws);
     const actions = $('#actions');
     actions.replaceChildren(button('Refresh', () => refresh('manual'), { glyph: 'refresh', only: true, variant: 'ghost' }));
     if (view === 'projects' && !ws) {
-      const add = button('Add checkout', () => addCheckout(), { glyph: 'plus', key: 'add-checkout' });
+      const add = button('Add checkout', () => addCheckout(), { glyph: 'plus', variant: 'primary', key: 'add-checkout' });
       add.setAttribute('aria-haspopup', 'dialog');
       actions.append(add);
     }
@@ -652,24 +657,27 @@
     const href = address(ws, endpoint);
     const title = href || endpointUrl(endpoint);
     if (!title) return text('Invalid local URL', 'muted');
-    if (privateDevice && endpoint.transport === 'loopback') {
-      const host = text('Host only', 'count');
-      host.title = title + ' opens only on the host';
-      return host;
-    }
     if (!href) return text('No live URL', 'muted');
     const link = appLink(href, 'open-' + endpoint.hostname, href.replace('https://', ''));
     link.setAttribute('aria-label', 'Open ' + href + ' in a new tab');
     return link;
   }
 
-  function localAddress(ws, ep) {
-    const audience = div('audience', text(privateDevice ? 'Host only' : 'Local URL'),
-      ep.route !== 'published' ? text(label(ep.route), 'route-state') : null);
-    const href = address(ws, ep);
-    const url = code(endpointUrl(ep) || 'Invalid local URL');
-    if (!href) return div('address', audience, url);
+  // One place a service can be opened from: what it is, its link and what
+  // the owner can do about it. Every address shown here opens.
+  function reach(glyph, title, main, ...actions) {
+    return div('address', icon(glyph), div('reach-name', element('strong', '', title), main), div('actions', ...actions.filter(Boolean)));
+  }
 
+  function localReach(ws, ep) {
+    const href = address(ws, ep);
+    const state = ep.route === 'published' ? null : text(label(ep.route), 'route-state');
+    if (!href) {
+      return reach('monitor', privateDevice ? 'On the host' : 'On this computer', div('reach-state',
+        text(privateDevice ? 'This address only opens on the computer that runs the app.'
+          : ws.active ? 'The link appears when the app is ready.' : 'Start this checkout to open it.', 'muted'), state));
+    }
+    const url = code(href);
     const link = appLink(href, 'open-' + ep.hostname, url);
     link.classList.add('local-url');
     link.setAttribute('aria-label', 'Open');
@@ -677,7 +685,62 @@
     const copy = copyButton('Copy URL', href, 'Local URL copied', 'copy-' + ep.hostname, true);
     link.setAttribute('aria-describedby', url.id);
     copy.setAttribute('aria-describedby', url.id);
-    return div('address', audience, link, copy);
+    return reach('monitor', 'On this computer', link, copy);
+  }
+
+  const networks = {
+    tailnet: ['devices', 'Tailscale', 'Your phone, another computer or a teammate on your tailnet.'],
+    lan: ['wifi', 'LAN', 'Any device on the same local network.']
+  };
+
+  // The networks this account may share on. Only one can be on at a time.
+  function networkReach(ws, ep) {
+    const [grant] = grantsFor(ws, ep);
+    return Object.keys(networks).filter(id => grant ? grant.audience === id : state.capabilities[id]).flatMap(id => {
+      if (grant) return sharedReach(ws, grant);
+      const [glyph, title, hint] = networks[id];
+      const offer = shareOffer(ws, ep, id);
+      const button = offer?.matches('button');
+      return [reach(glyph, title, div('reach-state', text(hint, 'muted'),
+        offer ? button ? null : offer : text('Start this checkout to share it.', 'muted')), button ? offer : null)];
+    });
+  }
+
+  // A share with its link, its problem if it has one, and its visitors.
+  function sharedReach(ws, share) {
+    const [glyph, title] = networks[share.audience];
+    const status = shareState(share);
+    const link = sharedApp(ws, share, true);
+    const short = link && shortApp(share);
+    const main = div('reach-state', link, short, link ? text('Ends: ' + shareEnd(share), 'muted')
+      : needsAttention(share) ? null : text(status === 'published' ? 'The edge has not reported a valid link.' : shareAdvice(share), 'muted'));
+    const nodes = [reach(glyph, title, main, status === 'published' ? null : badge(status),
+      link ? copyButton('Copy link', new URL(link.href).origin, 'Link copied', 'copy-share-' + share.id, true) : null, endSharing(ws, share))];
+    if (needsAttention(share)) {
+      nodes.push(div('warning', icon('issues'), div('', element('strong', '', shareProblem(share)), element('p', '', shareAdvice(share)))));
+    }
+    if (status !== 'published') return nodes;
+    const requests = div('visitors', note('Checking visitors…'));
+    requests.grant = { ws, share };
+    queueMicrotask(() => updateVisitors(requests));
+    nodes.push(div('guests', element('h3', '', 'Who can open it'), requests));
+    if (share.audience === 'lan' && state.health.trust_fingerprint) {
+      const trust = more('trust-' + share.id, 'Certificate for visitors');
+      trust.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),
+        note('Send this fingerprint separately over a trusted channel so the visitor can verify the certificate.'));
+      nodes.push(trust);
+    }
+    return nodes;
+  }
+
+  // On a paired device a card offers the share that makes its app openable.
+  function shareHere(ws, ep) {
+    if (grantsFor(ws, ep).length) return text('Sharing is not ready yet', 'muted');
+    const offer = ['tailnet', 'lan'].map(id => state.capabilities[id] && shareOffer(ws, ep, id)).find(node => node && node.matches('button'));
+    if (!offer) return text('Opens on the host', 'muted');
+    offer.lastChild.textContent = 'Share to open here';
+    offer.dataset.key = 'here-' + ep.hostname;
+    return offer;
   }
 
   function copyButton(label, value, message, key, iconOnly = false) {
@@ -797,7 +860,7 @@
       const problems = [...(hasLocalIssue(ws) ? [remedy(ws)] : []),
         ...sharingIssues(ws).map(share => shareProblem(share) + '. ' + shareAdvice(share))];
       row(clean(ws.project) + ' / ' + clean(ws.name), problems.join(' '),
-        button('Inspect', () => openCheckout(ws, hasLocalIssue(ws) ? 'services' : 'sharing'), { key: 'issue-' + ws.workspace }));
+        button('Inspect', () => openCheckout(ws), { key: 'issue-' + ws.workspace }));
     }
     if (!list.childElementCount) return null;
     return element('section', 'needs-attention', element('h2', '', 'Needs attention'), list);
@@ -813,7 +876,7 @@
     const local = endpoints(ws);
     const primary = local.find(ep => address(ws, ep)) || local[0];
     const shared = privateDevice && currentGrants(ws).map(share => sharedApp(ws, share)).find(Boolean);
-    const urls = ws.active && primary ? div('urls', shared || urlLabel(ws, primary)) : null;
+    const urls = ws.active && primary ? div('urls', shared || (privateDevice ? shareHere(ws, primary) : urlLabel(ws, primary))) : null;
     if (urls && local.length > 1) urls.append(count('+' + (local.length - 1)));
     const services = serviceEntries(ws, local).length;
     const size = hasLiveRun(ws) && services ? noun(services, 'service') : checkoutType(ws);
@@ -874,15 +937,15 @@
     } else if (preparationPending(ws)) {
       actions.append(button('View settings', () => navigate('settings'), { glyph: 'settings', key: 'settings-' + key }));
     } else if (canStart(ws)) {
-      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', variant: compact ? 'outline' : 'primary', key: 'start-' + key }));
+      actions.append(button('Start', () => review(ws, 'up'), { glyph: 'start', variant: compact ? 'soft' : 'primary', key: 'start-' + key }));
     } else if (canStop(ws)) {
       actions.append(button(ws.release_pending ? 'Finish stop' : 'Stop', () => stop(ws), { glyph: 'stop', key: 'stop-' + ws.run }));
     }
     return actions;
   }
 
-  const tabIcons = { services: 'services', sharing: 'access', plan: 'commands', details: 'details' };
-  const checkoutTabs = { services: 'Services', sharing: 'Sharing', plan: 'Commands & data', details: 'Details' };
+  const tabIcons = { services: 'services', plan: 'commands', details: 'details' };
+  const checkoutTabs = { services: 'Services', plan: 'Commands & data', details: 'Details' };
 
   function checkoutPage(ws) {
     const local = endpoints(ws);
@@ -904,11 +967,10 @@
         tab = id;
         renderContent();
       }, { variant: 'row', key: 'tab-' + id, glyph: tabIcons[id] });
-      if (id === 'sharing' && currentGrants(ws).length) item.append(count(currentGrants(ws).length));
       if (id === tab) item.setAttribute('aria-current', 'true');
       tabs.append(item);
     }
-    const bodies = { services: servicesTab, sharing: sharingTab, plan: planTab, details: detailsTab };
+    const bodies = { services: servicesTab, plan: planTab, details: detailsTab };
     const body = element('article', 'checkout-page ' + projectTone(ws.project), head, tabs, div('tab-body', ...bodies[tab](ws, entries).filter(Boolean)));
     body.id = 'checkout-' + ws.workspace;
     return body;
@@ -918,8 +980,8 @@
     const body = [];
     if (hasLocalIssue(ws)) body.push(div('warning', icon('issues'), div('', element('p', '', remedy(ws)),
       ws.reason ? code(clean(ws.reason)) : null)));
-    // A service row shows its own sharing problem. Keep the ones without a row.
-    body.push(...sharingIssues(ws).filter(share => !entries.some(({ ep }) => ep?.service === share.service)).map(manageAccess));
+    // A service shows its own share. Keep the ones whose service is gone.
+    body.push(...currentGrants(ws).filter(share => !entries.some(({ ep }) => ep?.service === share.service)).map(share => grantCard(ws, share)));
     if (ws.teardown || ws.teardown_error) body.push(fields({
       ...(ws.teardown ? { 'Final teardown': label(ws.teardown) } : {}),
       ...(ws.teardown_error ? { 'Teardown detail': clean(ws.teardown_error) } : {})
@@ -937,22 +999,7 @@
     return body.length ? body : [note('No services reported for this checkout.')];
   }
 
-  function sharingTab(ws, entries) {
-    const grants = currentGrants(ws);
-    if (!state.capabilities.lan && !state.capabilities.tailnet && !grants.length) {
-      return [empty('Only this machine can open these apps',
-        'This account has no LAN or tailnet publishing permission. Ask the administrator to enable sharing.', null, 'monitor')];
-    }
-    const offers = entries.filter(({ ep }) => ep && !grantsFor(ws, ep).length);
-    const rows = offers.map(({ ep }) => {
-      const controls = serviceControls(ws, ep);
-      return div('offer', div('stack', element('strong', '', clean(ep.service)), text('Private to this machine', 'muted')),
-        controls.childElementCount ? controls : text(ws.ready ? 'Not ready to share' : 'Start this checkout to share', 'muted'));
-    });
-    return [grants.length ? div('cards', ...grants.map(share => grantCard(ws, share))) : null,
-      rows.length ? section('Share a service', note('Share one service at a time. Each visitor needs your approval, even on the same network.'), ...rows) : null,
-      !grants.length && !rows.length ? note('This checkout has no web service to share.') : null];
-  }
+
 
   // Keep the loaded plan through ordinary polls. Read it again when the
   // workspace changes, because every action here is bound to its revision.
@@ -1015,7 +1062,7 @@
     if (loading) inactive.append(note('Checking reserved names…'));
     else if (!names) inactive.append(note('Some reserved names could not be checked. Refresh to try again.'));
     else if (reserved.length) inactive.append(
-      note('These addresses are inactive. They count toward your quota until you retire this checkout.'), ...reserved.map(url => code(url)));
+      note('These addresses are inactive. They count toward your quota until you retire this checkout.'), ...reserved.map(url => code(url.replace('https://', ''))));
     else inactive.append(note('This checkout has no inactive addresses.'));
     const remove = canRetire(ws) && !retirementPending(ws)
       ? section('Remove checkout', note('Give up its registration and addresses. Your folder and data stay in place.'),
@@ -1026,7 +1073,7 @@
 
   function logButton(ws, compact) {
     const open = button('Logs', () => logs(ws), {
-      glyph: 'logs', only: compact, tooltip: 'Logs for ' + clean(ws.name), variant: compact ? 'ghost' : 'outline', key: 'logs-' + ws.workspace
+      glyph: 'logs', only: compact, tooltip: 'Logs for ' + clean(ws.name), variant: compact ? 'ghost' : 'soft', key: 'logs-' + ws.workspace
     });
     open.setAttribute('aria-haspopup', 'dialog');
     return open;
@@ -1228,42 +1275,39 @@
     if (indexed) {
       const port = ep?.backend_port ?? ws.ports?.[name];
       const url = ep && address(ws, ep);
-      const target = url ? appLink(url, 'visit-' + ep.hostname, port ?? 'Open') : code(port ?? '—');
+      const shared = privateDevice && ep && grantsFor(ws, ep).map(share => sharedApp(ws, share)).find(Boolean);
+      const target = url ? appLink(url, 'visit-' + ep.hostname, port ?? 'Open') : shared || code(port ?? '—');
       if (url) target.setAttribute('aria-label', 'Open ' + url + ' in a new tab');
-      const access = ep ? [privateDevice ? 'Host only' : '', ep.route !== 'published' ? label(ep.route) : ''].filter(Boolean).join(' · ') : '';
-      row.append(div('port', target, access ? text(access, 'route-state') : null));
+      row.append(div('port', target, ep && ep.route !== 'published' ? text(label(ep.route), 'route-state') : null));
     }
     if (!ep) return row;
 
     const [share] = grantsFor(ws, ep);
     const controls = serviceControls(ws, ep);
-    // Keep the action next to Host only on paired devices. Put policy
-    // notices and management for an existing grant in Connection details.
+    // A paired device needs a share before it can open the app, so offer
+    // that in the list. Everything else is in Connection details.
     const offerShare = privateDevice && indexed && !share && controls.querySelector('button');
     if (offerShare) {
       controls.classList.add('port-sharing');
       row.append(controls);
     }
     const connection = more('route-' + ep.hostname, indexed ? null : 'Connection details');
-    const info = div(indexed ? 'route-info' : 'service-access');
+    const info = div(indexed ? 'route-info' : 'reach');
     if (indexed) {
       const summary = connection.querySelector('summary');
       summary.title = 'Connection details';
       summary.setAttribute('aria-label', 'Connection details for ' + clean(name));
       connection.append(info);
     }
-    info.append(localAddress(ws, ep));
-    if (share) {
-      const link = sharedApp(ws, share, true);
-      const shared = div('address', div('audience', text(networkName(share)), text(label(shareState(share)), 'route-state')),
-        div('stack', link || code(clean(share.url)), link ? shortApp(share) : null));
-      info.append(shared);
-    }
-    if (controls.childElementCount && !offerShare) info.append(controls);
+    if (indexed) {
+      info.append(localReach(ws, ep));
+      if (controls.childElementCount && !offerShare) info.append(controls);
+    } else info.append(localReach(ws, ep), ...networkReach(ws, ep));
 
     connection.append(fields({
       Owner: clean(ws.account) + ' · ' + clean(ws.path),
       Application: applicationReady(ws, ep) ? 'Ready' : 'Readiness unconfirmed',
+      'Local name': code(endpointUrl(ep) ? ep.hostname : 'Invalid local URL'),
       ...(ep.route === 'published' ? { Route: 'Published' } : {}),
       'Backend port': ep.backend_port ?? 'Unavailable',
       Transport: ep.transport === 'loopback' ? 'HTTPS · Loopback only' : 'Unsupported',
@@ -1342,10 +1386,7 @@
 
   function manageAccess(share) {
     const ws = state.workspaces.find(item => currentGrants(item).includes(share));
-    const action = button('Manage access', () => openCheckout(ws, 'sharing'), { glyph: 'access', key: 'access-' + share.id });
-    if (!needsAttention(share)) return action;
-    return div('warning', icon('issues'), div('', element('strong', '', shareProblem(share)),
-      element('p', '', shareAdvice(share)), div('actions', action)));
+    return button('Manage access', () => openCheckout(ws), { glyph: 'access', key: 'access-' + share.id });
   }
 
   function shareProblem(share) {
@@ -1354,44 +1395,43 @@
     return clean(share.service) + ' · ' + audience(share) + ' · ' + problem;
   }
 
+  // The button that shares a service on one network, or what is missing.
+  function shareOffer(ws, ep, network) {
+    if (!ws.ready || !publishedOnHost(ep) || !currentEndpointUrl(ws, ep)) return null;
+    const lan = network === 'lan';
+    const name = lan ? 'LAN' : 'tailnet';
+    const title = lan ? 'Share on LAN' : 'Share on Tailscale';
+    if (lan ? !ep.lan_candidate : !ep.tailnet_candidate) {
+      return note('Stop and start this checkout to enable sharing on the ' + name + '.');
+    }
+    if (!lan && state.health.tailnet_apps === 'services' &&
+        !state.health.service_approvals?.includes(ep.tailnet_candidate)) {
+      return div('stack', element('strong', '', 'Service approval needed'), code(clean(ep.tailnet_candidate.replace('https://', ''))),
+        note('Ask the administrator to assign TCP 443 to ' + clean(state.health.service_host) + ' as the sole host.'));
+    }
+    const message = lan
+      ? 'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.'
+      : 'This makes the service reachable on the private tailnet. Approve each browser separately, including paired dashboard devices.';
+    return button(title, () => confirmAction(ws, 'Share this service on the ' + name + '?',
+      message, title, 'share', { run: ws.run, service: ep.service, audience: network }, name + ' sharing requested'),
+    { glyph: 'access', key: 'share-' + network + '-' + ep.hostname });
+  }
+
   function serviceControls(ws, ep) {
     const [grant] = grantsFor(ws, ep);
     if (grant) return div('actions', manageAccess(grant), endSharing(ws, grant));
-    const controls = div('actions');
-    if (ws.ready && publishedOnHost(ep) && currentEndpointUrl(ws, ep)) {
-      for (const network of ['lan', 'tailnet']) {
-        if (!state.capabilities[network]) continue;
-        const lan = network === 'lan';
-        const name = lan ? 'LAN' : 'tailnet';
-        const title = lan ? 'Share on LAN' : 'Share on Tailscale';
-        if (lan ? !ep.lan_candidate : !ep.tailnet_candidate) {
-          controls.append(note('Stop and start this checkout to enable sharing on the ' + name + '.'));
-          continue;
-        }
-        if (!lan && state.health.tailnet_apps === 'services' &&
-            !state.health.service_approvals?.includes(ep.tailnet_candidate)) {
-          controls.append(div('stack', element('strong', '', 'Service approval needed'), code(clean(ep.tailnet_candidate)),
-            note('Ask the administrator to assign TCP 443 to ' + clean(state.health.service_host) + ' as the sole host.')));
-          continue;
-        }
-        const message = lan
-          ? 'This advertises one name on the approved private network. Visitors must trust the installation certificate and receive your approval. Other services stay local.'
-          : 'This makes the service reachable on the private tailnet. Approve each browser separately, including paired dashboard devices.';
-        controls.append(button(title, () => confirmAction(ws, 'Share this service on the ' + name + '?',
-          message, title, 'share', { run: ws.run, service: ep.service, audience: network }, name + ' sharing requested'),
-        { glyph: 'access', key: 'share-' + network + '-' + ep.hostname }));
-      }
-    }
-    return controls;
+    const offers = Object.keys(networks).map(id => state.capabilities[id] && shareOffer(ws, ep, id)).filter(Boolean);
+    const buttons = offers.filter(offer => offer.matches('button'));
+    // Without anything to share on, one reason is enough.
+    return div('actions', ...(buttons.length ? buttons : offers.slice(0, 1)));
   }
 
-  function grantFields(share, link) {
-    const short = link && shortApp(share);
+
+
+  function grantFields(share) {
     return fields({
       Service: code(clean(share.service)), Audience: audience(share),
-      Address: link || code(clean(share.url)), 'Sharing ends': shareEnd(share),
-      ...(short ? { 'Short address': short } : {}),
-      ...(share.certificate ? { 'App certificate expires': expiry(share.certificate.expires_at) } : {})
+      Address: code(clean(share.url)), 'Sharing ends': shareEnd(share)
     });
   }
 
@@ -1460,7 +1500,7 @@
       }
       card.signature = signature;
       const rows = data.visitors.map(v => visitorControls(ws, share, v));
-      card.replaceChildren(...(rows.length ? rows : [note('Waiting for a browser to request access.')]));
+      card.replaceChildren(...(rows.length ? rows : [note('Nobody yet. Open the link in another browser, then approve it here.')]));
     } catch {
       if (request !== revision || !card.isConnected || !state) return;
       card.signature = null;
@@ -1470,17 +1510,18 @@
     }
   }
 
-  // Only the current published origin can become a link. LAN names
-  // depend on a local network and a separate trust decision.
+  // Only the current published origin can become a link. A LAN name uses the
+  // edge port, and its visitors also need to trust the certificate.
   function sharedApp(ws, share, full = false) {
-    if (!ws.ready || share.run !== ws.run || share.audience !== 'tailnet' ||
-        shareState(share) !== 'published') return null;
+    if (!ws.ready || share.run !== ws.run || shareState(share) !== 'published') return null;
     const ep = endpoints(ws).find(entry => entry.service === share.service);
-    if (!ep || !publishedOnHost(ep) || !currentEndpointUrl(ws, ep) || ep.tailnet_candidate !== share.url) return null;
+    const lan = share.audience === 'lan';
+    if (!ep || !publishedOnHost(ep) || !currentEndpointUrl(ws, ep) || (lan ? !ep.lan_candidate : ep.tailnet_candidate !== share.url)) return null;
     let url;
     try { url = new URL(share.url); } catch { return null; }
-    if (url.protocol !== 'https:' || url.port || url.origin !== share.url ||
-        url.hostname === location.hostname || /\.(localhost|local)$/.test(url.hostname) ||
+    if (url.protocol !== 'https:' || url.origin !== share.url || url.hostname === location.hostname) return null;
+    if (lan ? Number(url.port || 443) !== state.health.port || !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.local$/.test(url.hostname)
+      : url.port || /\.(localhost|local)$/.test(url.hostname) ||
         !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(url.hostname)) return null;
     const link = appLink(url.origin, 'open-shared-' + share.id, 'Open shared app', full ? code(url.origin) : null);
     link.setAttribute('aria-description', clean(ws.name) + ' · ' + clean(share.service) + ' · ' + url.origin);
@@ -1540,29 +1581,7 @@
   }
 
   function grantCard(ws, share) {
-    const status = shareState(share);
-    const link = sharedApp(ws, share, true);
-    const card = section(clean(ws.name) + ' · ' + clean(share.service),
-      div('actions', badge(status), text(clean(ws.project), 'muted')), grantFields(share, link));
-    if (status === 'published') {
-      if (renewalPending(share)) {
-        card.append(div('warning', icon('issues'), div('', element('strong', '', 'Certificate renewal pending'), note(shareAdvice(share)))));
-      }
-      if (link) card.append(note('This browser needs separate approval to open the app.'));
-      card.append(note('Send the address privately. The edge sees app responses. Ask the visitor to confirm the page works in their browser.'));
-      if (share.audience === 'lan' && state.health.trust_fingerprint) {
-        card.append(fields({ 'Root SHA-256': code(state.health.trust_fingerprint) }),
-          note('Send this fingerprint separately over a trusted channel so the visitor can verify the certificate.'));
-      }
-      const requests = div('visitors', note('Checking visitors…'));
-      requests.grant = { ws, share };
-      card.append(requests);
-      queueMicrotask(() => updateVisitors(requests));
-    } else {
-      card.append(note(shareAdvice(share)));
-    }
-    card.append(endSharing(ws, share));
-    return card;
+    return section(clean(ws.name) + ' · ' + clean(share.service), div('reach', ...sharedReach(ws, share)));
   }
 
   function endSharing(ws, share) {
@@ -1644,14 +1663,31 @@
   }
 
   function access() {
-    const entries = state.workspaces.flatMap(ws => currentGrants(ws).map(share => ({ ws, share })));
-    if (entries.length) return div('cards', ...entries.map(({ ws, share }) => grantCard(ws, share)));
-    if (state.capabilities.lan || state.capabilities.tailnet) {
-      return empty('Nothing is shared', 'Open a running checkout and choose Sharing. Each visitor needs your approval, even on the same network.',
-        button('View projects', () => navigate('projects'), { glyph: 'projects', variant: 'primary' }), 'access');
+    if (!state.capabilities.lan && !state.capabilities.tailnet && !state.workspaces.some(ws => currentGrants(ws).length)) {
+      return empty('Your apps stay on this machine', 'This account has no LAN or tailnet publishing permission. Ask the administrator to enable sharing.',
+        null, 'monitor');
     }
-    return empty('Your apps stay on this machine', 'This account has no LAN or tailnet publishing permission. Ask the administrator to enable sharing.',
-      null, 'monitor');
+    const shared = state.workspaces.flatMap(ws => currentGrants(ws).map(share => ({ ws, share })));
+    const offers = state.workspaces.filter(hasLiveRun).flatMap(ws => endpoints(ws).filter(ep => !grantsFor(ws, ep).length)
+      .map(ep => ({ ws, ep, controls: serviceControls(ws, ep) }))).filter(({ controls }) => controls.childElementCount);
+    const body = div('sections');
+    if (shared.length) {
+      body.append(element('section', 'settings-group', element('h2', '', 'Shared now'),
+        div('cards', ...shared.map(({ ws, share }) => grantCard(ws, share)))));
+    }
+    if (offers.length) {
+      body.append(element('section', 'settings-group', element('h2', '', 'Ready to share'), div('reach offers',
+        ...offers.map(({ ws, ep, controls }) => div('address', projectMark(ws.project), div('reach-name',
+          element('strong', '', clean(ws.name) + ' · ' + clean(ep.service)), text('Only on the host for now', 'muted')), controls)))));
+    } else if (!shared.length) {
+      body.append(empty('Nothing to share yet', 'Start a checkout with a web service. You can then share it from here.',
+        button('View projects', () => navigate('projects'), { glyph: 'projects', variant: 'primary' }), 'access'));
+    }
+    body.append(element('section', 'settings-group', element('h2', '', 'How sharing works'), element('ol', 'how',
+      element('li', '', element('strong', '', 'Share a service'), note('It gets one private link. Everything else stays closed.')),
+      element('li', '', element('strong', '', 'Open the link on the other device'), note('That browser shows a code and waits for you.')),
+      element('li', '', element('strong', '', 'Approve it here'), note('Check that both codes match. Each browser is approved once per share.')))));
+    return body;
   }
 
   function inboxHost() {
@@ -1807,7 +1843,7 @@
     const remote = health.remote_dashboard;
     return div('sections', group('Browsers',
       section('This browser',
-        fields({ Dashboard: code(location.origin), Access: privateDevice ? 'Private device session' : 'Local management session' }),
+        fields({ Dashboard: appLink(location.origin, 'open-dashboard', location.host), Access: privateDevice ? 'Private device session' : 'Local management session' }),
         note(privateDevice ? 'Signing out pauses automatic sign-in in this browser. Choose Open dashboard to return.' : 'Signing out ends this session. Run parcela ui on this computer to sign in again.'),
         button('Sign out', signOut, { glyph: 'logout' })),
       ...(remote ? privateDashboard(remote) : [])),
@@ -1871,7 +1907,7 @@
     $('#failure').hidden = true;
     dialog.classList.toggle('wide', wide);
     panel.replaceChildren();
-    footer.replaceChildren(button('Cancel', closeDialog));
+    footer.replaceChildren(button('Cancel', closeDialog, { variant: 'ghost' }));
     if (!dialog.open) {
       openerKey = document.activeElement?.dataset.key;
       dialog.showModal();
@@ -1929,7 +1965,7 @@
         if (confirmation) {
           // The result may already have committed. Require a fresh review
           // even when a timeout leaves the outcome unknown.
-          const cancel = button('Cancel', closeDialog);
+          const cancel = button('Cancel', closeDialog, { variant: 'ghost' });
           footer.replaceChildren(cancel);
           fail(error);
           cancel.focus({ preventScroll: true });
@@ -1962,7 +1998,7 @@
       share.service === params.service && share.audience === params.audience);
     const current = state?.workspaces.find(item => item.workspace === ws.workspace && item.run === params.run);
     if (grant && current && currentGrants(current).some(share => share.id === grant.id)) {
-      openCheckout(current, 'sharing');
+      openCheckout(current);
     }
   }
 
@@ -2943,12 +2979,8 @@
     if (back) back.click();
     else closeDialog();
   });
-  $('#collapse').append(icon('collapse'));
   $('#collapse').addEventListener('click', () => {
     const collapsed = !document.body.classList.contains('rail');
-    // Slide only for this click, not when the page loads or resizes.
-    document.body.classList.add('sliding');
-    setTimeout(() => document.body.classList.remove('sliding'), 250);
     collapseRail(collapsed);
     try { localStorage.setItem('parcela:rail', collapsed ? '1' : '0'); } catch { /* Storage can be blocked. */ }
   });

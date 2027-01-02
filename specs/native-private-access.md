@@ -107,21 +107,21 @@ time-limited. LAN sharing keeps its existing one-hour limit.
 Wait for `shares[].state` to reach `published`. Send the exact URL
 privately. In **Sharing**, compare the visitor code and identity
 before approving access. A paired control device still needs app approval.
-Paired dashboards label local URLs **Host only**. A `.localhost` link
-would address the browser's own computer. Use **Manage access** and
-**Open shared app** for a published tailnet grant. An operator-assigned
+Paired dashboards never show a local URL, because a `.localhost` link
+would address the browser's own computer. Choose **Share to open here**,
+then **Open shared app** once the tailnet grant is published. An operator-assigned
 short address redirects to that exact app. The link opens a
 separate tab. This does not enroll a visitor or send a sign-in token.
 Each visitor can be revoked separately. An operator policy, a domain name
 or a network login alone cannot authorize the browser.
 
 If a network cannot publish an address or confirm withdrawal, **Needs attention**
-shows the service, the network and a suggested action. Choose **Manage
-access** to inspect that grant. A sharing issue can appear while the
+shows the service, the network and a suggested action. Open the
+checkout to inspect that grant. A sharing issue can appear while the
 local app is ready. A new request marked `announcing` or `verifying` still
 needs confirmation. Wait before giving out a link.
 
-Find a published endpoint in **Projects** with **Shared** or search for its private address. Choose **Manage access**. Each active browser has a **Last app response**. It records the most recent final HTTP status received from the app and when the edge saw it. Responses to background requests count too. The observation stays in memory for that browser grant and leaves with it. It contains no path, request headers, cookies or content. It never marks a second device verified.
+Find a published endpoint in **Projects** with **Shared** or search for its private address. Open its checkout. Under **Who can open it**, each active browser has a **Last app response**. It records the most recent final HTTP status received from the app and when the edge saw it. Responses to background requests count too. The observation stays in memory for that browser grant and leaves with it. It contains no path, request headers, cookies or content. It never marks a second device verified.
 
 An initial request for access can receive HTTP 403 before reaching the app. This creates no app response. If an approved browser reports HTTP 403 under **Last app response**, check the app's sign-in and its allowed hosts for the exact origin. Test the local URL separately. Ask the visitor to confirm that the page works.
 
@@ -130,7 +130,7 @@ use `parcela -w ID unshare --if-run RUN`. Local processes continue.
 Admission closes before stream or network cleanup completes. An
 unconfirmed advertisement blocks reuse of the name. Check
 `parcela -w ID status` for progress. To retry cleanup for one grant,
-select **Manage access** and **Clear notice** in `parcela ui`. A failed
+open its checkout in `parcela ui` and choose **Clear notice**. A failed
 Service withdrawal requires verified recovery of the same device. After
 retiring a stopped checkout, ask the administrator to check the listed
 `svc:app-…` definitions and remove obsolete assignments. Parcela preserves

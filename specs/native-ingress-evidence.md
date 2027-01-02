@@ -24,8 +24,8 @@ changes to another installation or a public release.
 ## Dashboard rebuilt around checkouts on 2027-01-02
 
 - **N8, N11, fixture only.** Projects shows one card per checkout. Each
-  checkout has its own page with Services, Sharing, Commands & data and
-  Details. Issues moved to the top of Projects, and the dashboard is light
+  checkout has its own page with Services, Commands & data and Details.
+  Services holds the links, shares and visitor approvals of each app. Issues moved to the top of Projects, and the dashboard is light
   only. `tests/fixtures/hmr/check-dashboard.mjs` passed in headless Chromium
   for local and paired browsers, including one-use approvals, stale
   revisions, rejected writes, focus, Back and Forward, and widths from 320
@@ -34,7 +34,9 @@ changes to another installation or a public release.
   Linux x86-64.
 - The templates and controls were rebuilt with the published Lostcoords UI
   0.33.0 package. `bun run check` passed. The fixture also covers the
-  collapsed rail, its keyboard labels and its saved width.
+  collapsed rail, its keyboard labels, its saved width and that no icon
+  moves when it opens or closes. `scripts/live/native-device-browser.mjs`
+  follows the new paired-device text but has not been run.
 - **Not run.** `scripts/check-native`, the VM checks and macOS were not
   exercised with this layout.
 

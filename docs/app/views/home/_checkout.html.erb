@@ -16,7 +16,7 @@
   <div class="dash-foot">
     <small class="dash-when-running"><%= pluralize(services.size, "service") %></small>
     <small class="dash-when-stopped"><%= role %> · Git</small>
-    <%= lc_button variant: :outline, size: :sm, class: "dash-toggle", "aria-label": "#{running ? "Stop" : "Start"} #{name}",
+    <%= lc_button variant: :secondary, size: :sm, class: "dash-toggle", "aria-label": "#{running ? "Stop" : "Start"} #{name}",
           data: { action: "home-dashboard#toggle" } do %>
       <span class="dash-when-stopped"><%= home_icon "play", variant: :solid %> Start</span>
       <span class="dash-when-running"><%= home_icon "stop", variant: :solid %> Stop</span>

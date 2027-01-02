@@ -3,9 +3,9 @@
 <% running, stopped = checkouts.partition { it[:running] } %>
 <div class="dash" data-controller="home-dashboard">
   <div class="dash-rail" aria-hidden="true">
-    <strong><%= image_tag "logo.svg", alt: "", width: 26, height: 26 %> Parcela</strong>
+    <strong><%= image_tag "logo.svg", alt: "", width: 26, height: 26 %> Parcela <%= home_icon "chevron-double-left" %></strong>
     <% HomeHelper::DASHBOARD_PAGES.each_with_index do |(page, icon), index| %>
-      <span class="dash-link dash-link--<%= page.downcase %><%= " dash-link--current" if index.zero? %>"><%= home_icon icon, variant: index.zero? ? :solid : :outline %> <%= page %></span>
+      <span class="dash-link<%= " dash-link--current" if index.zero? %>"><%= home_icon icon, variant: index.zero? ? :solid : :outline %> <%= page %></span>
     <% end %>
     <p>Your projects</p>
     <% HomeHelper::DASHBOARD_PROJECTS.each do |project, rows| %>

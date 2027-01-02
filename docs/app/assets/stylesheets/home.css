@@ -164,22 +164,7 @@
   flex-direction: column;
   gap: 0.125rem;
   padding: 1.5rem 0.75rem 1rem;
-  position: relative;
-  isolation: isolate;
-  background: #fff7f2;
-  border-right: 1px solid #f3e1d7;
-}
-
-/* The same halftone as the dashboard's rail. */
-.dash-rail::after {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: auto 0 0;
-  height: 46%;
-  opacity: 0.3;
-  background: radial-gradient(circle, var(--parcela-brand) 1px, transparent 1.4px) 0 0 / 7px 7px;
-  mask: linear-gradient(to top, #000, transparent);
+  background: #fff8f3;
 }
 
 .dash-rail > strong {
@@ -211,16 +196,20 @@
 }
 
 .dash-link--current {
-  background: color-mix(in srgb, var(--parcela-brand) 17%, #fff);
+  background: color-mix(in srgb, var(--parcela-brand) 15%, #fff);
   color: var(--parcela-brand-ink);
   font-weight: 640;
 }
 
-.dash-link--projects .home-icon,
-.dash-head .home-icon { color: var(--parcela-brand); }
-.dash-link--services .home-icon { color: #0b7d6e; }
-.dash-link--sharing .home-icon { color: #2563c9; }
-.dash-link--settings .home-icon { color: #d98200; }
+.dash-rail .home-icon,
+.dash-head > strong .home-icon { color: var(--parcela-brand); }
+
+.dash-rail > strong .home-icon {
+  width: 1rem;
+  height: 1rem;
+  margin-left: auto;
+  color: var(--parcela-brand-ink);
+}
 
 .dash-tone--shop { --tone: #0f9484; }
 .dash-tone--blog { --tone: #ed5321; }
@@ -233,10 +222,6 @@
 .dash-edge {
   margin-top: auto;
   font-size: 0.75rem;
-}
-
-.dash-edge .home-icon {
-  color: var(--dash-good);
 }
 
 .dash .dash-mark {
@@ -275,9 +260,14 @@
   gap: 0.5rem;
   min-height: 2.25rem;
   padding-inline: 0.75rem;
-  border: 1px solid var(--input);
   border-radius: 0.5rem;
+  background: #fff8f3;
   font-weight: 550;
+}
+
+.dash-add {
+  color: #fff;
+  background: #cf3f10;
 }
 
 .dash-add .home-icon {
@@ -349,8 +339,8 @@
   grid-template-columns: 5rem minmax(0, 1fr);
   align-items: center;
   gap: 0.625rem 0.875rem;
-  padding: 0.875rem 1rem 0.625rem;
-  border: 1px solid var(--border);
+  padding: 0.875rem 1rem;
+  background: #fff8f3;
   border-radius: 0.875rem;
 }
 
@@ -419,8 +409,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 0.625rem;
-  border-top: 1px solid var(--border);
+}
+
+.dash .dash-toggle {
+  --lc-button-bg: #ffe0d0;
+  --lc-button-hover-bg: #ffd0b9;
+  --lc-button-ink: var(--parcela-brand-ink);
+  --lc-button-hover-ink: var(--parcela-brand-ink);
 }
 
 .dash-toggle span {
@@ -432,14 +427,6 @@
 .dash-toggle .home-icon {
   width: 0.75rem;
   height: 0.75rem;
-}
-
-.dash-toggle .dash-when-running .home-icon {
-  color: #b3212f;
-}
-
-.dash-toggle .dash-when-stopped .home-icon {
-  color: var(--dash-good);
 }
 
 .dash-plot {

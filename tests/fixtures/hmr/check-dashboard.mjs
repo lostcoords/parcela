@@ -454,8 +454,13 @@ try {
   // The collapsed rail keeps every name for assistive technology and is remembered.
   const railWidth = async () => (await page.locator('aside').boundingBox()).width;
   const wideRail = await railWidth();
+  // Only the names go away. Every icon stays where it was.
+  const iconPlaces = () => page.locator('aside nav button:visible, #shortcuts button').evaluateAll(buttons =>
+    buttons.map(button => Array.from(button.querySelectorAll('svg')).map(node => node.getBoundingClientRect()).filter(box => box.width).map(box => [box.x, box.y])[0]));
+  const widePlaces = await iconPlaces();
   await by('Collapse menu').click();
   await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().width < 80);
+  assert.deepEqual(await iconPlaces(), widePlaces);
   for (const name of ['Services', 'Sharing', 'Settings']) await by(name, page.locator('aside nav')).waitFor();
   const railName = page.locator('#nav-access .nav-name');
   await page.locator('#nav-services').press('Tab');
@@ -492,7 +497,7 @@ try {
     await by('Stop', card(1)).click({ trial: true });
     await card(1).locator('.plot').click({ force: true });
     await heading('storefront');
-    for (const name of ['sharing', 'plan', 'details', 'services']) {
+    for (const name of ['plan', 'details', 'services']) {
       await tab(name);
       await noOverflow();
     }
@@ -658,7 +663,7 @@ try {
   assert.equal(await serviceRows.count(), 1);
   await serviceRows.getByText('Pending', { exact: true }).waitFor();
   await serviceRows.locator('summary').click();
-  await serviceRows.getByText(workspaces[2].endpoints[0].url, { exact: true }).waitFor();
+  await serviceRows.getByText(workspaces[2].endpoints[0].hostname, { exact: true }).waitFor();
   assert.equal(await serviceRows.getByRole('button').count(), 0);
   assert.equal(await serviceRows.getByRole('link').count(), 0);
   workspaces[2].services = starting;
@@ -1166,7 +1171,7 @@ try {
     await row.locator('.parcel-open').click();
     await tab('details');
     const names = page.locator('.reserved');
-    await names.getByText(url, { exact: true }).waitFor();
+    await names.getByText(url.replace('https://', ''), { exact: true }).waitFor();
     await names.getByText(/count toward your quota/).waitFor();
     assert.equal(await names.locator('a, button').count(), 0);
     assert(!(await names.innerText()).includes('Ready'));
@@ -1179,7 +1184,7 @@ try {
   await Promise.all([page.waitForResponse('**/api/state'),
     page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))]);
   assert.equal(reservationReads, inventoryReads);
-  const fullReserved = host => page.locator('.reserved').getByText('https://' + host + ':32761', { exact: true });
+  const fullReserved = host => page.locator('.reserved').getByText(host + ':32761', { exact: true });
   await openCheckout(1, 'details');
   await fullReserved(oldStore).waitFor();
   // The last retirement and a new allocation can leave the quota unchanged.
@@ -1746,13 +1751,12 @@ try {
   workspaces[0].endpoints[0].tailnet_candidate = 'https://storefront.private.example';
   await click('Refresh');
   await tab('services');
-  await by('Manage access', target).waitFor();
+  await target.getByText('Who can open it', { exact: true }).waitFor();
   assert.equal(await by('Share on Tailscale', target).count(), 0);
   await click('End sharing', target);
   await dialog.getByText(exampleShare.url, { exact: true }).waitFor();
   await click('Cancel', dialog);
-  // LAN uses plain text, so expiry must also invalidate views that
-  // have no expiring anchor. Simulate resuming a suspended tab.
+  // Expiry withdraws the link at once. Simulate resuming a suspended tab.
   const expire = selector => page.evaluate(([until, selector]) => {
     const clock = Date.now;
     try {
@@ -1761,7 +1765,7 @@ try {
       return document.querySelector(selector).textContent;
     } finally { Date.now = clock; }
   }, [exampleShare.expires_at, selector]);
-  assert.equal(await expire('.address + .address .route-state'), 'Expired');
+  assert.match(await expire('.address + .address'), /Expired/);
   await nav('Projects');
   assert.equal(await expire('[data-key="filter-shared"] .count'), '0');
   await nav('Projects');
@@ -1771,7 +1775,7 @@ try {
   await page.getByText(exampleShare.url, { exact: true }).waitFor();
   await page.locator('.parcel-open').click();
   await page.getByText(exampleShare.url, { exact: true }).waitFor();
-  assert.equal(await page.locator('.address a[href*=".local:"]').count(), 0);
+  assert.equal(await page.locator('.address a[href*=".local:"]').getAttribute('href'), exampleShare.url);
   assert.equal(await page.getByText('Second device', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
@@ -1781,7 +1785,6 @@ try {
   await page.getByRole('status').filter({ hasText: 'Local URL copied' }).waitFor();
   assert.deepEqual(await copied(), [...beforeRouteCopy, web.url]);
   await page.setViewportSize({ width: 1366, height: 900 });
-  await click('Manage access');
   await page.getByText('237-761', { exact: true }).waitFor();
   await page.getByText('HTTP 403', { exact: true }).waitFor();
   await page.getByText(/Check its allowed hosts/).waitFor();
@@ -1791,7 +1794,6 @@ try {
   await page.getByText('HTTP 200', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Check its allowed hosts/).count(), 0);
   assert(await revoke.evaluate(button => document.activeElement === button));
-  assert.equal(await page.locator('a[href*=".local:"]').count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await click('Approve browser');
@@ -1861,10 +1863,8 @@ try {
   await target.locator('.checkout-head').getByText('Ready', { exact: true }).waitFor();
   assert.equal(await target.locator('.service a[href="' + web.url + '"]').count(), 1);
   assert.equal(await by('Copy URL', target).count(), 2);
-  await click('Manage access', conflict);
-  await page.getByText('This name is already in use', { exact: false }).waitFor();
   await nav('Sharing');
-  assert.equal(await page.locator('#content section h2').count(), 2);
+  assert.equal(await page.locator('#content .card h2').count(), 2);
   assert.equal(await page.locator('main a').count(), 0);
   await openCheckout(1);
   lan.state = 'mdns_timeout';
@@ -1874,13 +1874,13 @@ try {
   await page.getByText(/Check Avahi/).waitFor();
   const pendingShare = page.locator('.warning').filter({ hasText: 'not confirmed withdrawal' });
   assert.match(await pendingShare.innerText(), /api.*Private tailnet/);
-  assert.equal(await by('Manage access').count(), 2);
+  assert.equal(await by('End sharing').count() + await by('Clear notice').count(), 2);
   assert.equal(await issuesCount.innerText(), '1');
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow();
   await page.setViewportSize({ width: 1366, height: 900 });
-  await click('Manage access', pendingShare);
-  assert.deepEqual(await page.locator('#content section h2').allInnerTexts(), ['storefront · web', 'storefront · api']);
+  await nav('Sharing');
+  assert.deepEqual(await page.locator('#content .card h2').allInnerTexts(), ['storefront · web', 'storefront · api']);
   await nav('Projects');
   sharing.shares = [tailnet];
   tailnet.state = 'tailnet_withdrawal_failed';
@@ -2038,7 +2038,7 @@ try {
   const url = endpoint.tailnet_candidate = 'https://app-abcdef2345.example.test';
   await page.reload();
   await nav('Services');
-  await env('storefront').locator('.port').getByText('Host only', { exact: true }).waitFor();
+  await env('storefront').locator('.port').waitFor();
   assert.equal(await page.getByText('Before start', { exact: true }).count(), 0);
   assert.equal(await page.getByText('prestart', { exact: true }).count(), 0);
   assert.equal(await page.locator('.service a[href*=".localhost"]').count(), 0);
@@ -2051,16 +2051,22 @@ try {
   await dialog.getByText('Until stopped', { exact: true }).waitFor();
   await confirm('Share on Tailscale', manage + 'share', { run, service: 'web', audience: 'tailnet' });
   await heading('storefront');
-  await page.locator('#content').getByRole('heading', { name: 'storefront · web' }).waitFor();
+  await env('storefront').getByText(/Checking the device, route and certificate/).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Open shared app', exact: true }).count(), 0);
   Object.assign(workspaces[0].shares[0], { state: 'published', expires_at: null, short_url: 'https://storefront.example.test' });
   await click('Refresh');
   await page.getByRole('link', { name: 'Open shared app', exact: true }).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Open short address', exact: true }).getAttribute('href'), 'https://storefront.example.test');
+  // The Services list and the card open the shared address too.
+  await nav('Services');
+  assert.equal(await env('storefront').locator('.port a').getAttribute('href'), url);
   workspaces[0].shares = [];
   await nav('Projects');
   await click('Refresh');
   await page.locator('a[href*=".example.test"]').waitFor({ state: 'detached' });
+  await click('Share to open here', env('storefront'));
+  await by('Share on Tailscale', dialog).waitFor();
+  await click('Cancel', dialog);
   await openCheckout(1);
   const expandedShop = env('storefront');
   const right = bounds => bounds.x + bounds.width;
@@ -2070,9 +2076,9 @@ try {
   const states = await expandedShop.locator('.process-state .badge').evaluateAll(badges =>
     badges.map(badge => badge.getBoundingClientRect().x));
   assert.equal(new Set(states).size, 1);
-  const service = rows.filter({ hasText: 'Host only' });
+  const service = rows.filter({ hasText: 'On the host' });
   assert.equal(await service.count(), 1);
-  const address = service.locator('.address');
+  const address = service.locator('.address').nth(1).locator('.reach-name');
   const shareAction = by('Share on Tailscale', service);
   assert(Math.abs(center(await address.boundingBox()) - center(await shareAction.boundingBox())) < 1);
   assert.equal(await service.locator('a[href*=".localhost"]').count(), 0);
@@ -2093,7 +2099,7 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   await nav('Projects');
   workspaces[0].services.pop();
-  await env('storefront').getByText('Host only').waitFor();
+  await by('Share to open here', env('storefront')).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   logReads.length = 0;
   await click('Logs', env('job-retries'));
@@ -2150,9 +2156,10 @@ try {
   await openCheckout(1, 'details');
   await fullReserved(oldStore).waitFor();
   await tab('services');
-  await env('storefront').getByText('Host only').waitFor();
-  await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
+  await env('storefront').getByText(/only opens on the computer that runs the app/).waitFor();
+  assert.equal(await env('storefront').getByText(endpoint.url, { exact: true }).count(), 0);
   await connection(endpoint).click();
+  await env('storefront').getByText(endpoint.hostname, { exact: true }).waitFor();
   await page.getByText(/opens only on the host/).waitFor();
   const pairedWorkspace = workspaces[0];
   workspaces[0] = degraded;
@@ -2183,7 +2190,6 @@ try {
   assert.equal(await open.count(), 1);
   await env('storefront').getByText('Tailscale', { exact: true }).waitFor();
   await open.getByText(url, { exact: true }).click({ trial: true });
-  await env('storefront').getByText(endpoint.url, { exact: true }).waitFor();
   assert.equal(await page.evaluate(until => {
     const clock = Date.now;
     try {
@@ -2204,7 +2210,6 @@ try {
   await open.first().waitFor({ state: 'detached' });
   workspaces[0].shares[0].run = exampleShare.run;
   await click('Refresh');
-  await click('Manage access');
   await page.getByText('HTTP 200', { exact: true }).waitFor();
   await open.getByText(url, { exact: true }).click({ trial: true });
   assert.equal(await copy.count(), 0);
@@ -2227,7 +2232,8 @@ try {
     'http://app.example.test', 'https://app.example.test/path', 'https://app.example.test:9000']) {
     endpoint.tailnet_candidate = workspaces[0].shares[0].url = invalid;
     await click('Refresh');
-    await page.getByText(invalid, { exact: true }).waitFor();
+    await page.getByText('The edge has not reported a valid link.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(invalid, { exact: true }).count(), 0);
     assert.equal(await open.count(), 0);
   }
   // Run both packaged pages. Each assertion replaces the profile's session
@@ -2285,6 +2291,8 @@ try {
     assert(!authenticated);
   };
   await page.setViewportSize({ width: 1366, height: 900 });
+  // Leave the dashboard first, so its own redirect cannot race this one.
+  await page.goto('about:blank');
   authenticated = false;
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(origin + '/sign-in');

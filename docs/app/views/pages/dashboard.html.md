@@ -28,12 +28,11 @@ The address changes to your account's own dashboard. The bookmark contains no si
 
 Choose a checkout to open its page.
 
-- **Services** shows what is running, with each address, its logs and a restart button.
-- **Sharing** offers the available networks and lists visitors who want access.
+- **Services** shows what is running, with its logs and a restart button. Each web service lists where you can open it: on the host, over Tailscale or on your LAN. Share it and approve visitors there.
 - **Commands & data** shows what Start will run and where the data lives.
 - **Details** has the IDs, ports and reserved names, and lets you remove the checkout.
 
-**Start** and **Stop** control the whole checkout. Your browser's Back button returns to the list as you left it. To make room, choose **Collapse menu** beside the logo. Only the icons stay, and this browser remembers it.
+**Start** and **Stop** control the whole checkout. Your browser's Back button returns to the list as you left it. To make room, click the Parcela logo. Only the icons stay until you click it again, and this browser remembers it.
 
 **Services** lists one row per service across active runs. Filter by status or press `/` and enter a service name, process ID or port. Check the **Checkout** column, then choose the project name in that row to open the checkout.
 
@@ -88,7 +87,7 @@ To apply edits to the manifest or private inputs, stop the run and review a new 
 
 ## Share a service
 
-On a running checkout, open **Sharing** and choose **Share on LAN** or **Share on Tailscale** if your administrator enabled it. Review the address, audience and duration. The same tab then shows the new share. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
+A new app opens only on the host. To use it on your phone or show it to someone, open the running checkout and choose **Share on Tailscale** or **Share on LAN** beside the service. You'll see the networks your administrator enabled. Review the address, audience and duration. The link then appears in the same row. **Sharing** in the menu lists everything you share and everything you can. Once the tailnet address is published, use **Open shared app** for your own browser or give the address privately to a visitor. [Compare the code and approve the browser](/docs/sharing#approve-a-visitor) there. **End sharing** closes that address and leaves the app running on the host.
 
 ## Stop or retire
 
@@ -102,7 +101,7 @@ Keep using your bookmark in the paired browser profile. If you lose it, run `ssh
 
 Each installation gets a Tailscale device name starting with `parcela-` and a random ID. Your browser approval belongs to the exact dashboard address. A [custom domain for shared apps](/docs/sharing#share-on-a-tailnet) leaves the dashboard address unchanged.
 
-**Host only** marks a local URL you can open on the server. For a service shared over Tailscale, choose **Open shared app** on its card. Each app requires [separate access](/docs/sharing).
+Local addresses open only on the server. On another computer, choose **Share to open here** on a checkout's card. Once the share is published, the card links to the app. Each app requires [separate access](/docs/sharing).
 
 **Pull requests** appears only when the administrator has configured a read-only inbox. Open it and sign in with GitHub to see reviews.
 
